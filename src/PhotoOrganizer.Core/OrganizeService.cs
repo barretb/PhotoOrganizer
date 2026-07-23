@@ -42,7 +42,7 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 			item =>
 			{
 				var started = Stopwatch.GetTimestamp();
-				plans[item.index] = BuildPlan(item.path, photosRoot, videosRoot, otherRoot);
+				plans[item.index] = BuildPlan(item.path, photosRoot, videosRoot, otherRoot, options.ReprocessOrganized);
 				var elapsed = Stopwatch.GetElapsedTime(started);
 				var processed = Interlocked.Increment(ref metadataProcessed);
 
@@ -71,6 +71,14 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 			if (plan.EarlyResult is { } early)
 			{
 				results[i] = early;
+				continue;
+			}
+
+			// A reprocessed file already sitting at its computed destination stays put —
+			// checked before uniqueness so it is never collision-renamed against itself.
+			if (string.Equals(plan.DesiredPath, plan.SourcePath, StringComparison.OrdinalIgnoreCase))
+			{
+				results[i] = new FileAction(plan.SourcePath, null, FileActionType.Skipped, plan.Category);
 				continue;
 			}
 
@@ -118,7 +126,9 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 
 	/// <summary>
 	/// Enumerates candidate files without descending into the Photos/Videos/Other
-	/// output trees, so re-runs over an already-organized library stay fast.
+	/// output trees, so re-runs over an already-organized library stay fast. With
+	/// ReprocessOrganized the output trees are scanned too (always recursively,
+	/// independent of the Recurse option).
 	/// </summary>
 	private IEnumerable<string> EnumerateCandidateFiles(OrganizeOptions options, string photosRoot, string videosRoot, string otherRoot)
 	{
@@ -127,31 +137,49 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 			yield return file;
 		}
 
-		if (!options.Recurse)
+		if (options.Recurse)
+		{
+			foreach (var directory in _fileSystem.EnumerateDirectories(options.SourcePath, false))
+			{
+				if (PathsEqual(directory, photosRoot) || PathsEqual(directory, videosRoot) || PathsEqual(directory, otherRoot))
+				{
+					continue;
+				}
+
+				foreach (var file in _fileSystem.EnumerateFiles(directory, true))
+				{
+					yield return file;
+				}
+			}
+		}
+
+		if (!options.ReprocessOrganized)
 		{
 			yield break;
 		}
 
-		foreach (var directory in _fileSystem.EnumerateDirectories(options.SourcePath, false))
+		foreach (var outputRoot in new[] { photosRoot, videosRoot, otherRoot })
 		{
-			if (PathsEqual(directory, photosRoot) || PathsEqual(directory, videosRoot) || PathsEqual(directory, otherRoot))
+			if (!_fileSystem.DirectoryExists(outputRoot))
 			{
 				continue;
 			}
 
-			foreach (var file in _fileSystem.EnumerateFiles(directory, true))
+			foreach (var file in _fileSystem.EnumerateFiles(outputRoot, true))
 			{
 				yield return file;
 			}
 		}
 	}
 
-	private Plan BuildPlan(string file, string photosRoot, string videosRoot, string otherRoot)
+	private Plan BuildPlan(string file, string photosRoot, string videosRoot, string otherRoot, bool reprocessOrganized)
 	{
 		var category = MediaClassifier.Classify(file);
 
-		// Safety net: nothing already organized is ever touched, even if enumeration yields it.
-		if (IsUnder(file, photosRoot) || IsUnder(file, videosRoot) || IsUnder(file, otherRoot))
+		// Safety net: unless reprocessing was requested, nothing already organized is
+		// ever touched, even if enumeration yields it.
+		if (!reprocessOrganized
+			&& (IsUnder(file, photosRoot) || IsUnder(file, videosRoot) || IsUnder(file, otherRoot)))
 		{
 			return new Plan(file, category, null, new FileAction(file, null, FileActionType.Skipped, category));
 		}

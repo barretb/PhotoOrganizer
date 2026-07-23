@@ -29,6 +29,10 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		[Description("After organizing, remove directories left empty by the moves.")]
 		public bool RemoveEmpty { get; init; }
 
+		[CommandOption("--reprocess")]
+		[Description("Also re-evaluate files already inside Photos, Videos and Other, moving any whose correct folder has changed. These folders are ignored by default.")]
+		public bool Reprocess { get; init; }
+
 		[CommandOption("--threads <COUNT>")]
 		[Description("Maximum number of parallel workers. Defaults to the processor count; use 1-2 for spinning hard drives.")]
 		public int? Threads { get; init; }
@@ -98,7 +102,8 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		ProgressLogger logger, CancellationToken cancellationToken)
 	{
 		var service = new OrganizeService(fileSystem, reader);
-		var options = new OrganizeOptions(source, settings.Recurse, settings.DryRun, settings.Threads);
+		var options = new OrganizeOptions(
+			source, settings.Recurse, settings.DryRun, settings.Threads, ReprocessOrganized: settings.Reprocess);
 
 		return service.Organize(options, logger.Report, cancellationToken);
 	}

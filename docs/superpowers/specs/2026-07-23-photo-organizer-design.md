@@ -19,6 +19,7 @@ photoorganizer <source-path> [--recurse] [--find-dupes] [--dry-run] [--remove-em
 | `--find-dupes` | After organizing, run a second pass over the organized tree flagging likely duplicates. |
 | `--dry-run` | Print every planned move/rename; touch nothing. |
 | `--remove-empty` | After organizing, remove directories under the source that are left empty. |
+| `--reprocess` | Re-evaluate files already inside the output folders (ignored by default); files whose computed destination differs from their current path are moved, files already in place are skipped (checked before unique-naming, so a file is never collision-renamed against itself). Output trees are scanned recursively regardless of `--recurse`. |
 
 ## Pass 1 — Organize
 

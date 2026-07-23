@@ -8,7 +8,7 @@ Built with [Spectre.Console](https://spectreconsole.net/) and
 ## Usage
 
 ```
-photoorganizer <sourcePath> [-r|--recurse] [--find-dupes] [--dry-run] [--remove-empty] [--threads N]
+photoorganizer <sourcePath> [-r|--recurse] [--find-dupes] [--dry-run] [--remove-empty] [--reprocess] [--threads N]
 ```
 
 See [docs/user-guide.md](docs/user-guide.md) for the full user manual.
