@@ -58,10 +58,10 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		try
 		{
 			var organizeResults = RunOrganizePass(settings, source, fileSystem, reader, cancellation.Token);
-			var removedDirectories = RunCleanupPass(settings, source, fileSystem, cancellation.Token);
-			var dupeResults = RunDuplicatePass(settings, source, fileSystem, reader, cancellation.Token);
+			var removedDirectories = RunCleanupPass(settings, source, fileSystem, organizeResults, cancellation.Token);
+			var dupeResults = RunDuplicatePass(settings, source, fileSystem, reader, organizeResults, cancellation.Token);
 
-			RenderPlannedActions(settings, organizeResults, dupeResults);
+			RenderPlannedActions(settings, organizeResults, dupeResults, removedDirectories);
 			RenderSummary(organizeResults, dupeResults, removedDirectories);
 			RenderFailures(organizeResults.Concat(dupeResults));
 		}
@@ -93,31 +93,42 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 	}
 
 	private static IReadOnlyList<string> RunCleanupPass(
-		Settings settings, string source, IFileSystem fileSystem, CancellationToken cancellationToken)
+		Settings settings, string source, IFileSystem fileSystem, IReadOnlyList<FileAction> organizeResults, CancellationToken cancellationToken)
 	{
 		if (!settings.RemoveEmpty)
 		{
 			return [];
 		}
 
-		if (settings.DryRun)
-		{
-			AnsiConsole.MarkupLine("[yellow]--remove-empty is skipped during a dry run.[/]");
-			return [];
-		}
-
+		var cleaner = new EmptyDirectoryCleaner(fileSystem);
 		IReadOnlyList<string> removed = [];
 
-		AnsiConsole.Status().Start("Removing empty directories…", _ =>
+		if (settings.DryRun)
 		{
-			removed = new EmptyDirectoryCleaner(fileSystem).RemoveEmptyDirectories(source, cancellationToken);
-		});
+			var departing = organizeResults
+				.Where(r => r.Type is FileActionType.Moved or FileActionType.MovedRenamed)
+				.Select(r => r.SourcePath)
+				.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+			AnsiConsole.Status().Start("Predicting empty directories…", _ =>
+			{
+				removed = cleaner.PredictEmptyDirectories(source, departing, cancellationToken);
+			});
+		}
+		else
+		{
+			AnsiConsole.Status().Start("Removing empty directories…", _ =>
+			{
+				removed = cleaner.RemoveEmptyDirectories(source, cancellationToken);
+			});
+		}
 
 		return removed;
 	}
 
 	private static IReadOnlyList<FileAction> RunDuplicatePass(
-		Settings settings, string source, IFileSystem fileSystem, IMetadataReader reader, CancellationToken cancellationToken)
+		Settings settings, string source, IFileSystem fileSystem, IMetadataReader reader,
+		IReadOnlyList<FileAction> organizeResults, CancellationToken cancellationToken)
 	{
 		if (!settings.FindDupes)
 		{
@@ -132,6 +143,7 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 			results = finder.FlagDuplicates(
 				source,
 				settings.DryRun,
+				settings.DryRun ? organizeResults : [],
 				file => ctx.Status($"Scanning for duplicates: {Markup.Escape(Path.GetFileName(file))}"),
 				cancellationToken);
 		});
@@ -140,7 +152,8 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 	}
 
 	private static void RenderPlannedActions(
-		Settings settings, IReadOnlyList<FileAction> organizeResults, IReadOnlyList<FileAction> dupeResults)
+		Settings settings, IReadOnlyList<FileAction> organizeResults, IReadOnlyList<FileAction> dupeResults,
+		IReadOnlyList<string> removedDirectories)
 	{
 		if (!settings.DryRun)
 		{
@@ -154,6 +167,11 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 				AnsiConsole.MarkupLine(
 					$"[grey]{Markup.Escape(action.SourcePath)}[/] -> [green]{Markup.Escape(action.DestinationPath!)}[/]");
 			}
+		}
+
+		foreach (var directory in removedDirectories)
+		{
+			AnsiConsole.MarkupLine($"[grey]would remove empty directory:[/] [yellow]{Markup.Escape(directory)}[/]");
 		}
 	}
 

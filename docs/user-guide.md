@@ -42,8 +42,8 @@ Pictures\
 | Option | What it does |
 |---|---|
 | `-r`, `--recurse` | Also organize files found in subfolders of the source. |
-| `--dry-run` | Show every planned move/rename without touching anything. |
-| `--remove-empty` | After organizing, delete folders left empty by the moves. Only truly empty folders can be removed. Skipped during a dry run. |
+| `--dry-run` | Show every planned action without touching anything. Fully simulates the other options too: duplicates are detected as if the planned moves had happened, and folders that would become empty are listed. |
+| `--remove-empty` | After organizing, delete folders left empty by the moves. Only truly empty folders can be removed. In a dry run, prints the folders that would be removed. |
 | `--find-dupes` | Run a second pass that flags likely duplicates (see below). |
 
 ## Finding duplicates
@@ -67,6 +67,10 @@ already flagged are left alone on later runs.
 
 > Note: this comparison is a strong hint, not proof. Two different files can
 > coincidentally share a signature, so review before deleting anything.
+
+Combined with `--dry-run`, the duplicate pass previews accurately: files that the
+organize pass *would* move into `Photos\` or `Videos\` are included in the
+comparison at their planned locations, alongside files already organized.
 
 ## Stopping a run
 

@@ -70,6 +70,44 @@ public class EmptyDirectoryCleaner_Tests
 	}
 
 	[Fact]
+	public void PredictsEmptyLeaf_GivenAllItsFilesArePlannedToMove()
+	{
+		_fileSystem.EnumerateDirectories(Root, true).Returns([@"C:\src\sub"]);
+		SetupDirectory(@"C:\src\sub", [@"C:\src\sub\a.jpg"], []);
+		var moving = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"C:\src\sub\a.jpg" };
+
+		var predicted = CreateSut().PredictEmptyDirectories(Root, moving, CancellationToken.None);
+
+		predicted.ShouldBe([@"C:\src\sub"]);
+		_fileSystem.DidNotReceiveWithAnyArgs().DeleteDirectory(default!);
+	}
+
+	[Fact]
+	public void DoesNotPredict_GivenAFileRemains()
+	{
+		_fileSystem.EnumerateDirectories(Root, true).Returns([@"C:\src\sub"]);
+		SetupDirectory(@"C:\src\sub", [@"C:\src\sub\a.jpg", @"C:\src\sub\keep.txt"], []);
+		var moving = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"C:\src\sub\a.jpg" };
+
+		var predicted = CreateSut().PredictEmptyDirectories(Root, moving, CancellationToken.None);
+
+		predicted.ShouldBeEmpty();
+	}
+
+	[Fact]
+	public void PredictsParent_GivenOnlyChildIsPredictedEmpty()
+	{
+		_fileSystem.EnumerateDirectories(Root, true).Returns([@"C:\src\parent", @"C:\src\parent\child"]);
+		SetupDirectory(@"C:\src\parent", [], [@"C:\src\parent\child"]);
+		SetupDirectory(@"C:\src\parent\child", [@"C:\src\parent\child\a.jpg"], []);
+		var moving = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"C:\src\parent\child\a.jpg" };
+
+		var predicted = CreateSut().PredictEmptyDirectories(Root, moving, CancellationToken.None);
+
+		predicted.ShouldBe([@"C:\src\parent\child", @"C:\src\parent"], ignoreOrder: true);
+	}
+
+	[Fact]
 	public void ContinuesWithRemainingDirectories_GivenDeleteThrows()
 	{
 		_fileSystem.EnumerateDirectories(Root, true).Returns([@"C:\src\locked", @"C:\src\empty"]);
