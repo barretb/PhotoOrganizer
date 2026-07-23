@@ -50,7 +50,8 @@ public sealed class UndoCommand : Command<UndoCommand.Settings>
 			}
 		};
 
-		var logger = new ProgressLogger();
+		using var log = new RunLog(null);
+		var logger = new ProgressLogger(log);
 		IReadOnlyList<UndoResult> results;
 
 		try

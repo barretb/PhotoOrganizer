@@ -31,10 +31,18 @@ photoorganizer <source-path> [--recurse] [--find-dupes] [--dry-run] [--remove-em
    - **Videos**: mp4, mov, avi, mkv, wmv, m4v, mpg, mpeg, 3gp, webm, mts, m2ts
    - Anything else is **Other** and is moved to a flat `<source>\Other\` folder
      (no year/month subfolders). Files already under `<source>\Other\` are skipped.
-3. Resolve the file's date:
+3. Resolve the file's date, in reliability order (`DateSource`):
    - Metadata first, via the MetadataExtractor package — EXIF `DateTimeOriginal`
      (falling back to EXIF `DateTime`) for photos; QuickTime/MP4 creation date for videos.
+   - Then a date parsed from the file name (`FilenameDateParser`: yyyyMMdd or
+     yyyy-MM-dd forms with optional time, validated).
    - Fallback: the **earlier** of the file's creation time and last-write time.
+3b. Companion groups (same source directory + base name; members are media files
+   and sidecars .xmp/.aae/.thm/.lrv, requiring ≥2 members and ≥1 media file) are
+   planned together: the primary (best DateSource, photos beating videos on ties)
+   is planned normally and companions land in its folder with its final base name.
+3c. `--exclude` glob patterns (matched against names and folder segments) and
+   `--min-size` drop files during enumeration, before batch counting.
 4. Move to `<source>\{Photos|Videos}\yyyy\MM\<filename>`.
    - `MM` is zero-padded numeric (`2023\07`).
    - If the destination name exists, append `-2`, `-3`, … before the extension until unique.
@@ -63,10 +71,24 @@ if they already sat at their planned destinations (reading size/metadata/dates
 from the still-in-place source files), so the preview matches what a real
 combined run would flag.
 
+2b. Signature matches are confirmed byte-identical by tiered xxHash128 hashing:
+   first 64 KB, then full content. Unhashable files are never grouped. With
+   `--dupe-folder`, confirmed duplicates move to `<source>\Duplicates\<mirrored
+   subpath>` instead of being renamed.
+
 3. In each group of 2+ files, the file with the earliest resolved date keeps its name;
    every other member is renamed with `-dupe` before the extension
    (`-dupe-2`, `-dupe-3`, … if that name is taken). Files already carrying a `-dupe`
    suffix are not re-flagged.
+
+## Manifest and undo
+
+Every mutating run writes a CSV manifest (`action,source,destination`; actions
+move/dupe/rmdir, chronological order) to `<source>\.photoorganizer\`. The `undo`
+command replays a manifest in reverse via `UndoService`: files move back
+(skipped, never overwritten, when the original spot is occupied or the file is
+gone) and removed directories are recreated. The state folder, the `Duplicates`
+folder, and the active `--log` file are excluded from organizing.
 
 ## Safety guarantees (hard requirements)
 
