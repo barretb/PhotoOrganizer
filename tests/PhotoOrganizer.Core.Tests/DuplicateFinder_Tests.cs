@@ -55,7 +55,7 @@ public class DuplicateFinder_Tests
 			new FileAction(looseSource, @"C:\src\Photos\2020\06\loose.jpg", FileActionType.Moved, MediaCategory.Photo),
 		};
 
-		var results = CreateSut().FlagDuplicates(Root, dryRun: true, planned, null, null, CancellationToken.None);
+		var results = CreateSut().FlagDuplicates(Root, dryRun: true, planned, null, null, null, CancellationToken.None);
 
 		results.Single().SourcePath.ShouldBe(@"C:\src\Photos\2020\06\loose.jpg");
 		results.Single().DestinationPath.ShouldBe(@"C:\src\Photos\2020\06\loose-dupe.jpg");
@@ -75,7 +75,7 @@ public class DuplicateFinder_Tests
 			new FileAction(sourceB, @"C:\src\Photos\2021\02\x2.jpg", FileActionType.Moved, MediaCategory.Photo),
 		};
 
-		var results = CreateSut().FlagDuplicates(Root, dryRun: true, planned, null, null, CancellationToken.None);
+		var results = CreateSut().FlagDuplicates(Root, dryRun: true, planned, null, null, null, CancellationToken.None);
 
 		results.Single().SourcePath.ShouldBe(@"C:\src\Photos\2021\02\x2.jpg");
 		results.Single().DestinationPath.ShouldBe(@"C:\src\Photos\2021\02\x2-dupe.jpg");
@@ -90,7 +90,7 @@ public class DuplicateFinder_Tests
 			new FileAction(@"C:\src\b.txt", @"C:\src\Other\b.txt", FileActionType.Moved, MediaCategory.Unknown),
 		};
 
-		var results = CreateSut().FlagDuplicates(Root, dryRun: true, planned, null, null, CancellationToken.None);
+		var results = CreateSut().FlagDuplicates(Root, dryRun: true, planned, null, null, null, CancellationToken.None);
 
 		results.ShouldBeEmpty();
 	}
@@ -106,7 +106,7 @@ public class DuplicateFinder_Tests
 		SetupPhoto(b, 1000, 640, 480, new DateTime(2020, 2, 1));
 		SetupPhoto(c, 1000, 640, 480, new DateTime(2021, 3, 1));
 
-		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, CancellationToken.None);
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, null, CancellationToken.None);
 
 		results.Count.ShouldBe(2);
 		_fileSystem.DidNotReceive().MoveFile(a, Arg.Any<string>());
@@ -123,7 +123,7 @@ public class DuplicateFinder_Tests
 		SetupPhoto(a, 1000, 640, 480, new DateTime(2020, 1, 1));
 		SetupPhoto(b, 1000, 800, 600, new DateTime(2020, 1, 2));
 
-		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, CancellationToken.None);
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, null, CancellationToken.None);
 
 		results.ShouldBeEmpty();
 		_fileSystem.DidNotReceiveWithAnyArgs().MoveFile(default!, default!);
@@ -138,7 +138,7 @@ public class DuplicateFinder_Tests
 		SetupVideo(a, 5000, 1920, 1080, TimeSpan.FromSeconds(10), new DateTime(2020, 1, 1));
 		SetupVideo(b, 5000, 1920, 1080, TimeSpan.FromSeconds(20), new DateTime(2020, 1, 2));
 
-		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, CancellationToken.None);
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, null, CancellationToken.None);
 
 		results.ShouldBeEmpty();
 	}
@@ -152,7 +152,7 @@ public class DuplicateFinder_Tests
 		SetupPhoto(a, 1000, 640, 480, new DateTime(2020, 1, 1));
 		SetupPhoto(b, 1000, null, null, new DateTime(2020, 1, 2));
 
-		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, CancellationToken.None);
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, null, CancellationToken.None);
 
 		results.ShouldBeEmpty();
 	}
@@ -166,7 +166,7 @@ public class DuplicateFinder_Tests
 		SetupPhoto(a, 1000, null, null, new DateTime(2020, 1, 1));
 		SetupPhoto(b, 1000, null, null, new DateTime(2020, 1, 2));
 
-		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, CancellationToken.None);
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, null, CancellationToken.None);
 
 		results.Single().SourcePath.ShouldBe(b);
 	}
@@ -182,7 +182,7 @@ public class DuplicateFinder_Tests
 		SetupPhoto(b, 1000, 640, 480, new DateTime(2020, 1, 2));
 		SetupPhoto(c, 1000, 640, 480, new DateTime(2020, 1, 3));
 
-		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, CancellationToken.None);
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, null, CancellationToken.None);
 
 		results.ShouldBeEmpty();
 	}
@@ -197,7 +197,7 @@ public class DuplicateFinder_Tests
 		SetupPhoto(b, 1000, 640, 480, new DateTime(2020, 1, 2));
 		_fileSystem.FileExists(@"C:\src\Photos\2020\01\b-dupe.jpg").Returns(true);
 
-		CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, CancellationToken.None);
+		CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, null, CancellationToken.None);
 
 		_fileSystem.Received().MoveFile(b, @"C:\src\Photos\2020\01\b-dupe-2.jpg");
 	}
@@ -211,10 +211,75 @@ public class DuplicateFinder_Tests
 		SetupPhoto(a, 1000, 640, 480, new DateTime(2020, 1, 1));
 		SetupPhoto(b, 2000, 640, 480, new DateTime(2020, 1, 2));
 
-		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, CancellationToken.None);
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, null, CancellationToken.None);
 
 		results.ShouldBeEmpty();
 		_reader.DidNotReceiveWithAnyArgs().Read(default!, default);
+	}
+
+	[Fact]
+	public void DoesNotFlag_GivenSameSignatureButDifferentContent()
+	{
+		var a = @"C:\src\Photos\2020\01\a.jpg";
+		var b = @"C:\src\Photos\2020\01\b.jpg";
+		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([a, b]);
+		SetupPhoto(a, 1000, 640, 480, new DateTime(2020, 1, 1));
+		SetupPhoto(b, 1000, 640, 480, new DateTime(2020, 1, 2));
+		_fileSystem.ComputeFileHash(a, Arg.Any<long?>()).Returns("AAA");
+		_fileSystem.ComputeFileHash(b, Arg.Any<long?>()).Returns("BBB");
+
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, null, CancellationToken.None);
+
+		results.ShouldBeEmpty();
+	}
+
+	[Fact]
+	public void DoesNotFlag_GivenSamePartialHashButDifferentFullHash()
+	{
+		var a = @"C:\src\Photos\2020\01\a.jpg";
+		var b = @"C:\src\Photos\2020\01\b.jpg";
+		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([a, b]);
+		SetupPhoto(a, 1000, 640, 480, new DateTime(2020, 1, 1));
+		SetupPhoto(b, 1000, 640, 480, new DateTime(2020, 1, 2));
+		_fileSystem.ComputeFileHash(Arg.Any<string>(), 64 * 1024L).Returns("SAME");
+		_fileSystem.ComputeFileHash(a, null).Returns("FULL-A");
+		_fileSystem.ComputeFileHash(b, null).Returns("FULL-B");
+
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, null, CancellationToken.None);
+
+		results.ShouldBeEmpty();
+	}
+
+	[Fact]
+	public void DoesNotFlag_GivenFileCannotBeHashed()
+	{
+		var a = @"C:\src\Photos\2020\01\a.jpg";
+		var b = @"C:\src\Photos\2020\01\b.jpg";
+		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([a, b]);
+		SetupPhoto(a, 1000, 640, 480, new DateTime(2020, 1, 1));
+		SetupPhoto(b, 1000, 640, 480, new DateTime(2020, 1, 2));
+		_fileSystem.ComputeFileHash(a, Arg.Any<long?>()).Returns(_ => throw new IOException("locked"));
+
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, null, CancellationToken.None);
+
+		results.ShouldBeEmpty();
+	}
+
+	[Fact]
+	public void MovesDuplicateToMirroredDuplicatesPath_GivenDuplicatesRoot()
+	{
+		var a = @"C:\src\Photos\2020\01\a.jpg";
+		var b = @"C:\src\Photos\2020\02\b.jpg";
+		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([a, b]);
+		SetupPhoto(a, 1000, 640, 480, new DateTime(2020, 1, 1));
+		SetupPhoto(b, 1000, 640, 480, new DateTime(2020, 2, 1));
+
+		var results = CreateSut().FlagDuplicates(
+			Root, dryRun: false, [], null, @"C:\src\Duplicates", null, CancellationToken.None);
+
+		results.Single().DestinationPath.ShouldBe(@"C:\src\Duplicates\Photos\2020\02\b.jpg");
+		_fileSystem.Received().CreateDirectory(@"C:\src\Duplicates\Photos\2020\02");
+		_fileSystem.Received().MoveFile(b, @"C:\src\Duplicates\Photos\2020\02\b.jpg");
 	}
 
 	[Fact]
@@ -226,7 +291,7 @@ public class DuplicateFinder_Tests
 		SetupPhoto(a, 1000, 640, 480, new DateTime(2020, 1, 1));
 		SetupPhoto(b, 1000, 640, 480, new DateTime(2020, 1, 2));
 
-		var results = CreateSut().FlagDuplicates(Root, dryRun: true, [], null, null, CancellationToken.None);
+		var results = CreateSut().FlagDuplicates(Root, dryRun: true, [], null, null, null, CancellationToken.None);
 
 		results.Single().DestinationPath.ShouldBe(@"C:\src\Photos\2020\01\b-dupe.jpg");
 		_fileSystem.DidNotReceiveWithAnyArgs().MoveFile(default!, default!);

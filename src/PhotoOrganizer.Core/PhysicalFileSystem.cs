@@ -52,4 +52,21 @@ public sealed class PhysicalFileSystem : IFileSystem
 	{
 		return new FileInfo(path).Length;
 	}
+
+	public string ComputeFileHash(string path, long? maxBytes)
+	{
+		using var stream = File.OpenRead(path);
+		var hash = new System.IO.Hashing.XxHash128();
+		var buffer = new byte[81920];
+		var remaining = maxBytes ?? long.MaxValue;
+		int read;
+
+		while (remaining > 0 && (read = stream.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining))) > 0)
+		{
+			hash.Append(buffer.AsSpan(0, read));
+			remaining -= read;
+		}
+
+		return Convert.ToHexString(hash.GetCurrentHash());
+	}
 }

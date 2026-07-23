@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <PackageReference Include="MetadataExtractor" />
+    <PackageReference Include="System.IO.Hashing" />
   </ItemGroup>
 </Project>

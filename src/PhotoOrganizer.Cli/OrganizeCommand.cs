@@ -21,6 +21,10 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		[Description("Second pass: flag likely duplicates in the organized folders with a -dupe suffix.")]
 		public bool FindDupes { get; init; }
 
+		[CommandOption("--dupe-folder")]
+		[Description("With --find-dupes: move confirmed duplicates into a Duplicates folder (mirroring their subpath) instead of renaming them in place.")]
+		public bool DupeFolder { get; init; }
+
 		[CommandOption("--dry-run")]
 		[Description("Preview every planned action without touching any file.")]
 		public bool DryRun { get; init; }
@@ -180,6 +184,7 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 			settings.DryRun,
 			settings.DryRun ? organizeResults : [],
 			settings.Threads,
+			settings.DupeFolder ? Path.Combine(source, OrganizeService.DuplicatesFolderName) : null,
 			logger.Report,
 			cancellationToken);
 	}

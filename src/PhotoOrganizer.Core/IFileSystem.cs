@@ -23,4 +23,7 @@ public interface IFileSystem
 	DateTime GetLastWriteTime(string path);
 
 	long GetFileSize(string path);
+
+	/// <summary>Hashes the first <paramref name="maxBytes"/> bytes of the file (or all of it when null).</summary>
+	string ComputeFileHash(string path, long? maxBytes);
 }
