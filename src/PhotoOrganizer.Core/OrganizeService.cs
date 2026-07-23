@@ -7,6 +7,7 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 	public const string PhotosFolderName = "Photos";
 	public const string VideosFolderName = "Videos";
 	public const string OtherFolderName = "Other";
+	public const string DuplicatesFolderName = "Duplicates";
 
 	public static readonly TimeSpan DefaultSlowFileThreshold = TimeSpan.FromSeconds(3);
 
@@ -204,9 +205,12 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 
 		if (options.Recurse)
 		{
+			var duplicatesRoot = Path.Combine(options.SourcePath, DuplicatesFolderName);
+
 			foreach (var directory in _fileSystem.EnumerateDirectories(options.SourcePath, false))
 			{
-				if (PathsEqual(directory, photosRoot) || PathsEqual(directory, videosRoot) || PathsEqual(directory, otherRoot))
+				if (PathsEqual(directory, photosRoot) || PathsEqual(directory, videosRoot)
+					|| PathsEqual(directory, otherRoot) || PathsEqual(directory, duplicatesRoot))
 				{
 					continue;
 				}
@@ -240,6 +244,12 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 	private Plan BuildPlan(string file, string photosRoot, string videosRoot, string otherRoot, bool reprocessOrganized)
 	{
 		var category = MediaClassifier.Classify(file);
+
+		// Quarantined duplicates are never touched, reprocessing or not.
+		if (IsUnder(file, Path.Combine(Path.GetDirectoryName(photosRoot)!, DuplicatesFolderName)))
+		{
+			return new Plan(file, category, null, new FileAction(file, null, FileActionType.Skipped, category), DateSource.FileSystem);
+		}
 
 		// Safety net: unless reprocessing was requested, nothing already organized is
 		// ever touched, even if enumeration yields it.

@@ -69,7 +69,7 @@ public class ProgressReporting_Tests
 		_fileSystem.GetFileSize(@"C:\src\Photos\b.jpg").Returns(2000);
 
 		new DuplicateFinder(_fileSystem, _reader)
-			.FlagDuplicates(Source, dryRun: false, [], null, Collect, CancellationToken.None);
+			.FlagDuplicates(Source, dryRun: false, [], null, null, Collect, CancellationToken.None);
 
 		_updates.Count(u => u.Phase == ProgressPhase.CollectingFileSizes).ShouldBe(2);
 		_updates.ShouldNotContain(u => u.Phase == ProgressPhase.ReadingMetadata);

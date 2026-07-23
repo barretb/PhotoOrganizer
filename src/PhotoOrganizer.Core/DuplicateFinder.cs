@@ -13,13 +13,17 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 	/// video is treated as if it already lived at its planned destination, while its
 	/// size, metadata, and dates are read from the still-in-place source file.
 	/// Metadata is only read for files whose category and size collide with another
-	/// file's — everything else is proven unique by size alone.
+	/// file's — everything else is proven unique by size alone. Signature matches are
+	/// then confirmed byte-identical via tiered hashing (first 64 KB, then full file).
+	/// When <paramref name="duplicatesRoot"/> is set, confirmed duplicates move there
+	/// (mirroring their subpath) instead of being renamed with a -dupe suffix.
 	/// </summary>
 	public IReadOnlyList<FileAction> FlagDuplicates(
 		string organizedRoot,
 		bool dryRun,
 		IReadOnlyList<FileAction> plannedMoves,
 		int? maxDegreeOfParallelism,
+		string? duplicatesRoot,
 		Action<ProgressUpdate>? onProgress,
 		CancellationToken cancellationToken)
 	{
@@ -72,38 +76,107 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 
-			var members = group.OrderBy(x => FileDate(x.Entry.ReadPath)).ToList();
-			compared += members.Count;
+			var signatureMatches = group.Select(x => x.Entry).ToList();
+			compared += signatureMatches.Count;
 			onProgress?.Invoke(new ProgressUpdate(
-				ProgressPhase.ComparingCandidates, compared, collidingEntries.Count, members[0].Entry.Path));
+				ProgressPhase.ComparingCandidates, compared, collidingEntries.Count, signatureMatches[0].Path));
 
-			// The earliest file keeps its name; the rest are flagged.
-			foreach (var (entry, _) in members.Skip(1))
+			foreach (var confirmedGroup in ConfirmByHash(signatureMatches))
 			{
-				try
+				var members = confirmedGroup.OrderBy(e => FileDate(e.ReadPath)).ToList();
+
+				// The earliest file keeps its place; the rest are flagged.
+				foreach (var entry in members.Skip(1))
 				{
-					var desired = UniqueNameGenerator.AppendSuffix(entry.Path, "-dupe");
-					var destination = UniqueNameGenerator.MakeUnique(
-						desired,
-						p => plannedDestinations.Contains(p) || plannedPaths.Contains(p) || _fileSystem.FileExists(p));
-
-					plannedDestinations.Add(destination);
-
-					if (!dryRun)
+					try
 					{
-						_fileSystem.MoveFile(entry.Path, destination);
-					}
+						var desired = duplicatesRoot is null
+							? UniqueNameGenerator.AppendSuffix(entry.Path, "-dupe")
+							: BuildDuplicatesFolderPath(entry.Path, organizedRoot, duplicatesRoot);
 
-					results.Add(new FileAction(entry.Path, destination, FileActionType.MovedRenamed, entry.Category));
-				}
-				catch (Exception ex)
-				{
-					results.Add(new FileAction(entry.Path, null, FileActionType.Failed, entry.Category, ex.Message));
+						var destination = UniqueNameGenerator.MakeUnique(
+							desired,
+							p => plannedDestinations.Contains(p) || plannedPaths.Contains(p) || _fileSystem.FileExists(p));
+
+						plannedDestinations.Add(destination);
+
+						if (!dryRun)
+						{
+							if (duplicatesRoot is not null)
+							{
+								_fileSystem.CreateDirectory(Path.GetDirectoryName(destination)!);
+							}
+
+							_fileSystem.MoveFile(entry.Path, destination);
+						}
+
+						results.Add(new FileAction(entry.Path, destination, FileActionType.MovedRenamed, entry.Category));
+					}
+					catch (Exception ex)
+					{
+						results.Add(new FileAction(entry.Path, null, FileActionType.Failed, entry.Category, ex.Message));
+					}
 				}
 			}
 		}
 
 		return results;
+	}
+
+	/// <summary>
+	/// Splits signature-matched entries into groups proven byte-identical: first by a
+	/// hash of the leading 64 KB, then by a full-content hash. Files that cannot be
+	/// hashed are never grouped.
+	/// </summary>
+	private List<List<Entry>> ConfirmByHash(List<Entry> signatureMatches)
+	{
+		const long partialHashBytes = 64 * 1024;
+		var confirmed = new List<List<Entry>>();
+
+		foreach (var partialGroup in GroupByHash(signatureMatches, partialHashBytes).Where(g => g.Count > 1))
+		{
+			confirmed.AddRange(GroupByHash(partialGroup, null).Where(g => g.Count > 1));
+		}
+
+		return confirmed;
+	}
+
+	private List<List<Entry>> GroupByHash(List<Entry> entries, long? maxBytes)
+	{
+		var byHash = new Dictionary<string, List<Entry>>(StringComparer.Ordinal);
+		var unhashable = 0;
+
+		foreach (var entry in entries)
+		{
+			string key;
+
+			try
+			{
+				key = _fileSystem.ComputeFileHash(entry.ReadPath, maxBytes);
+			}
+			catch
+			{
+				key = "!unhashable:" + unhashable++;
+			}
+
+			if (!byHash.TryGetValue(key, out var list))
+			{
+				byHash[key] = list = [];
+			}
+
+			list.Add(entry);
+		}
+
+		return byHash.Values.ToList();
+	}
+
+	private static string BuildDuplicatesFolderPath(string path, string organizedRoot, string duplicatesRoot)
+	{
+		var relative = path.StartsWith(organizedRoot, StringComparison.OrdinalIgnoreCase)
+			? path[organizedRoot.Length..].TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+			: Path.GetFileName(path);
+
+		return Path.Combine(duplicatesRoot, relative);
 	}
 
 	private List<Entry> CollectEntries(
