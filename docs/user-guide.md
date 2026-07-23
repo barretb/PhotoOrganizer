@@ -45,6 +45,7 @@ Pictures\
 | `--dry-run` | Show every planned action without touching anything. Fully simulates the other options too: duplicates are detected as if the planned moves had happened, and folders that would become empty are listed. |
 | `--remove-empty` | After organizing, delete folders left empty by the moves. Only truly empty folders can be removed. In a dry run, prints the folders that would be removed. |
 | `--find-dupes` | Run a second pass that flags likely duplicates (see below). |
+| `--reprocess` | Re-evaluate files already inside `Photos\`, `Videos\`, and `Other\` (ignored by default). Files whose correct folder has changed — a fixed date, or a photo that landed in `Other\` — are moved to the right place; files already in the right place are left untouched. The organized folders are always scanned fully, even without `--recurse`. |
 | `--threads N` | How many files to process at once. Defaults to your processor count, which is right for SSDs. On an older spinning hard drive, try `--threads 1` or `2` if a run seems slow. |
 
 ## Finding duplicates

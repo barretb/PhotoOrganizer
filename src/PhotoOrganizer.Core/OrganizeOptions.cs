@@ -10,4 +10,5 @@ public sealed record OrganizeOptions(
 	bool Recurse,
 	bool DryRun,
 	int? MaxDegreeOfParallelism = null,
-	TimeSpan? SlowFileThreshold = null);
+	TimeSpan? SlowFileThreshold = null,
+	bool ReprocessOrganized = false);

@@ -201,6 +201,62 @@ public class OrganizeService_Organize_Tests
 	}
 
 	[Fact]
+	public void MovesOrganizedFileToCorrectDatedFolder_GivenReprocess()
+	{
+		_fileSystem.EnumerateFiles(Source, false).Returns([]);
+		_fileSystem.DirectoryExists(@"C:\src\Photos").Returns(true);
+		_fileSystem.EnumerateFiles(@"C:\src\Photos", true).Returns([@"C:\src\Photos\2020\01\a.jpg"]);
+		SetupTakenAt(@"C:\src\Photos\2020\01\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
+
+		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, ReprocessOrganized: true);
+		var results = CreateSut().Organize(options, null, CancellationToken.None);
+
+		results.Single().DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.jpg");
+		_fileSystem.Received().MoveFile(@"C:\src\Photos\2020\01\a.jpg", @"C:\src\Photos\2021\05\a.jpg");
+	}
+
+	[Fact]
+	public void SkipsOrganizedFile_GivenAlreadyInCorrectFolder_WhenReprocessing()
+	{
+		_fileSystem.EnumerateFiles(Source, false).Returns([]);
+		_fileSystem.DirectoryExists(@"C:\src\Photos").Returns(true);
+		_fileSystem.EnumerateFiles(@"C:\src\Photos", true).Returns([@"C:\src\Photos\2021\05\a.jpg"]);
+		_fileSystem.FileExists(@"C:\src\Photos\2021\05\a.jpg").Returns(true);
+		SetupTakenAt(@"C:\src\Photos\2021\05\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
+
+		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, ReprocessOrganized: true);
+		var results = CreateSut().Organize(options, null, CancellationToken.None);
+
+		results.Single().Type.ShouldBe(FileActionType.Skipped);
+		_fileSystem.DidNotReceiveWithAnyArgs().MoveFile(default!, default!);
+	}
+
+	[Fact]
+	public void MovesMisfiledFileFromOtherToPhotos_GivenReprocess()
+	{
+		_fileSystem.EnumerateFiles(Source, false).Returns([]);
+		_fileSystem.DirectoryExists(@"C:\src\Other").Returns(true);
+		_fileSystem.EnumerateFiles(@"C:\src\Other", true).Returns([@"C:\src\Other\pic.jpg"]);
+		SetupTakenAt(@"C:\src\Other\pic.jpg", MediaCategory.Photo, new DateTime(2019, 3, 2));
+
+		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, ReprocessOrganized: true);
+		var results = CreateSut().Organize(options, null, CancellationToken.None);
+
+		results.Single().DestinationPath.ShouldBe(@"C:\src\Photos\2019\03\pic.jpg");
+	}
+
+	[Fact]
+	public void DoesNotEnumerateOutputFolders_GivenReprocessNotRequested()
+	{
+		_fileSystem.EnumerateFiles(Source, false).Returns([]);
+		_fileSystem.DirectoryExists(@"C:\src\Photos").Returns(true);
+
+		CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+
+		_fileSystem.DidNotReceive().EnumerateFiles(@"C:\src\Photos", true);
+	}
+
+	[Fact]
 	public void ProcessesAllFiles_GivenSingleThreadRequested()
 	{
 		SetupFiles(false, @"C:\src\a.jpg", @"C:\src\b.txt");
