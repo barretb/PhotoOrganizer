@@ -114,6 +114,8 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 			RenderSummary(organizeResults, dupeResults, removedDirectories, organizeOutcome.ExcludedCount);
 			RenderFailures(organizeResults.Concat(dupeResults));
 
+			WriteManifest(settings, source, organizeResults, dupeResults, removedDirectories);
+
 			if (organizeOutcome.BatchLimitReached)
 			{
 				AnsiConsole.MarkupLine(
@@ -236,6 +238,46 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		table.AddRow("Failures", organizeResults.Concat(dupeResults).Count(r => r.Type == FileActionType.Failed).ToString());
 
 		AnsiConsole.Write(table);
+	}
+
+	private static void WriteManifest(
+		Settings settings, string source, IReadOnlyList<FileAction> organizeResults,
+		IReadOnlyList<FileAction> dupeResults, IReadOnlyList<string> removedDirectories)
+	{
+		if (settings.DryRun)
+		{
+			return;
+		}
+
+		// Chronological order (moves, directory removals, dupe renames) so that
+		// reversed replay during undo restores state correctly.
+		var entries = organizeResults
+			.Where(r => r.Type is FileActionType.Moved or FileActionType.MovedRenamed)
+			.Select(r => new ManifestEntry(Manifest.MoveAction, r.SourcePath, r.DestinationPath))
+			.Concat(removedDirectories.Select(d => new ManifestEntry(Manifest.RemoveDirectoryAction, d, null)))
+			.Concat(dupeResults
+				.Where(r => r.Type == FileActionType.MovedRenamed)
+				.Select(r => new ManifestEntry(Manifest.DupeAction, r.SourcePath, r.DestinationPath)))
+			.ToList();
+
+		if (entries.Count == 0)
+		{
+			return;
+		}
+
+		try
+		{
+			var stateFolder = Path.Combine(source, OrganizeService.StateFolderName);
+			Directory.CreateDirectory(stateFolder);
+			var manifestPath = Path.Combine(stateFolder, $"manifest-{DateTime.Now:yyyyMMdd-HHmmss}.csv");
+			File.WriteAllText(manifestPath, Manifest.Serialize(entries));
+			AnsiConsole.MarkupLine(
+				$"[grey]Manifest written to {Markup.Escape(manifestPath)} — reverse this run with:[/] photoorganizer undo \"{Markup.Escape(manifestPath)}\"");
+		}
+		catch (Exception ex)
+		{
+			AnsiConsole.MarkupLine($"[yellow]Could not write the manifest: {Markup.Escape(ex.Message)}[/]");
+		}
 	}
 
 	private static void RenderFailures(IEnumerable<FileAction> results)

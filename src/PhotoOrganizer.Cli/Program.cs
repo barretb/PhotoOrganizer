@@ -11,6 +11,8 @@ public static class Program
 		app.Configure(config =>
 		{
 			config.SetApplicationName("photoorganizer");
+			config.AddCommand<UndoCommand>("undo")
+				.WithDescription("Reverse a previous run using its manifest file.");
 		});
 
 		return app.Run(args);

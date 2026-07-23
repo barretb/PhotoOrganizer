@@ -8,6 +8,7 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 	public const string VideosFolderName = "Videos";
 	public const string OtherFolderName = "Other";
 	public const string DuplicatesFolderName = "Duplicates";
+	public const string StateFolderName = ".photoorganizer";
 
 	public static readonly TimeSpan DefaultSlowFileThreshold = TimeSpan.FromSeconds(3);
 
@@ -206,11 +207,13 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 		if (options.Recurse)
 		{
 			var duplicatesRoot = Path.Combine(options.SourcePath, DuplicatesFolderName);
+			var stateRoot = Path.Combine(options.SourcePath, StateFolderName);
 
 			foreach (var directory in _fileSystem.EnumerateDirectories(options.SourcePath, false))
 			{
 				if (PathsEqual(directory, photosRoot) || PathsEqual(directory, videosRoot)
-					|| PathsEqual(directory, otherRoot) || PathsEqual(directory, duplicatesRoot))
+					|| PathsEqual(directory, otherRoot) || PathsEqual(directory, duplicatesRoot)
+					|| PathsEqual(directory, stateRoot))
 				{
 					continue;
 				}
