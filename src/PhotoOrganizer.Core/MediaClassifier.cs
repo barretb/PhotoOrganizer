@@ -16,6 +16,17 @@ public static class MediaClassifier
 		".mpg", ".mpeg", ".3gp", ".webm", ".mts", ".m2ts",
 	}.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
+	private static readonly FrozenSet<string> SidecarExtensions = new[]
+	{
+		".xmp", ".aae", ".thm", ".lrv",
+	}.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+	/// <summary>Companion files that should travel with a same-named photo or video.</summary>
+	public static bool IsSidecar(string path)
+	{
+		return SidecarExtensions.Contains(Path.GetExtension(path));
+	}
+
 	public static MediaCategory Classify(string path)
 	{
 		var extension = Path.GetExtension(path);

@@ -75,46 +75,93 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 			});
 
 		// Phase 2 (sequential): assign collision-free destinations in enumeration order.
+		// Companion groups (RAW+JPEG, Live Photo pairs, sidecars) are planned together:
+		// the primary's final folder and base name dictate its companions' destinations.
 		var results = new FileAction[files.Count];
 		var plannedDestinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		var moves = new List<(int Index, string SourcePath, string DestinationPath)>();
+		var companionGroups = BuildCompanionGroups(plans);
+		var planned = new bool[plans.Length];
+		var planningProgress = 0;
+
+		string? PlanFile(int index, string? desiredOverride)
+		{
+			var plan = plans[index];
+			planned[index] = true;
+			planningProgress++;
+			onProgress?.Invoke(new ProgressUpdate(ProgressPhase.PlanningDestinations, planningProgress, plans.Length, plan.SourcePath));
+
+			if (plan.EarlyResult is { } early)
+			{
+				results[index] = early;
+				return null;
+			}
+
+			var desired = desiredOverride ?? plan.DesiredPath!;
+
+			// A file already sitting at its computed destination stays put — checked
+			// before uniqueness so it is never collision-renamed against itself.
+			if (string.Equals(desired, plan.SourcePath, StringComparison.OrdinalIgnoreCase))
+			{
+				results[index] = new FileAction(plan.SourcePath, null, FileActionType.Skipped, plan.Category);
+				return plan.SourcePath;
+			}
+
+			var destination = UniqueNameGenerator.MakeUnique(
+				desired,
+				p => plannedDestinations.Contains(p) || _fileSystem.FileExists(p));
+
+			plannedDestinations.Add(destination);
+
+			var type = string.Equals(destination, desired, StringComparison.OrdinalIgnoreCase)
+				? FileActionType.Moved
+				: FileActionType.MovedRenamed;
+
+			results[index] = new FileAction(plan.SourcePath, destination, type, plan.Category);
+
+			if (!options.DryRun)
+			{
+				moves.Add((index, plan.SourcePath, destination));
+			}
+
+			return destination;
+		}
 
 		for (var i = 0; i < plans.Length; i++)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 
-			var plan = plans[i];
-			onProgress?.Invoke(new ProgressUpdate(ProgressPhase.PlanningDestinations, i + 1, plans.Length, plan.SourcePath));
-
-			if (plan.EarlyResult is { } early)
+			if (planned[i])
 			{
-				results[i] = early;
 				continue;
 			}
 
-			// A reprocessed file already sitting at its computed destination stays put —
-			// checked before uniqueness so it is never collision-renamed against itself.
-			if (string.Equals(plan.DesiredPath, plan.SourcePath, StringComparison.OrdinalIgnoreCase))
+			if (!companionGroups.TryGetValue(i, out var members))
 			{
-				results[i] = new FileAction(plan.SourcePath, null, FileActionType.Skipped, plan.Category);
+				PlanFile(i, null);
 				continue;
 			}
 
-			var destination = UniqueNameGenerator.MakeUnique(
-				plan.DesiredPath!,
-				p => plannedDestinations.Contains(p) || _fileSystem.FileExists(p));
+			var primary = SelectPrimary(members, plans);
 
-			plannedDestinations.Add(destination);
-
-			var type = string.Equals(destination, plan.DesiredPath, StringComparison.OrdinalIgnoreCase)
-				? FileActionType.Moved
-				: FileActionType.MovedRenamed;
-
-			results[i] = new FileAction(plan.SourcePath, destination, type, plan.Category);
-
-			if (!options.DryRun)
+			if (plans[primary].EarlyResult is not null || plans[primary].DesiredPath is null)
 			{
-				moves.Add((i, plan.SourcePath, destination));
+				foreach (var member in members.Where(m => !planned[m]))
+				{
+					PlanFile(member, null);
+				}
+
+				continue;
+			}
+
+			var primaryDestination = PlanFile(primary, null)!;
+			var directory = Path.GetDirectoryName(primaryDestination)!;
+			var baseName = Path.GetFileNameWithoutExtension(primaryDestination);
+
+			foreach (var member in members.Where(m => m != primary))
+			{
+				var desired = Path.Combine(directory, baseName + Path.GetExtension(plans[member].SourcePath));
+				PlanFile(member, desired);
 			}
 		}
 
@@ -199,32 +246,88 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 		if (!reprocessOrganized
 			&& (IsUnder(file, photosRoot) || IsUnder(file, videosRoot) || IsUnder(file, otherRoot)))
 		{
-			return new Plan(file, category, null, new FileAction(file, null, FileActionType.Skipped, category));
+			return new Plan(file, category, null, new FileAction(file, null, FileActionType.Skipped, category), DateSource.FileSystem);
 		}
 
 		try
 		{
-			var desired = category == MediaCategory.Unknown
-				? Path.Combine(otherRoot, Path.GetFileName(file))
-				: BuildDatedPath(file, category, category == MediaCategory.Photo ? photosRoot : videosRoot);
+			if (category == MediaCategory.Unknown)
+			{
+				return new Plan(file, category, Path.Combine(otherRoot, Path.GetFileName(file)), null, DateSource.FileSystem);
+			}
 
-			return new Plan(file, category, desired, null);
+			var resolution = _dateResolver.ResolveWithSource(file, category);
+			var categoryRoot = category == MediaCategory.Photo ? photosRoot : videosRoot;
+			var desired = Path.Combine(
+				categoryRoot,
+				resolution.Date.Year.ToString("D4"),
+				resolution.Date.Month.ToString("D2"),
+				Path.GetFileName(file));
+
+			return new Plan(file, category, desired, null, resolution.Source);
 		}
 		catch (Exception ex)
 		{
-			return new Plan(file, category, null, new FileAction(file, null, FileActionType.Failed, category, ex.Message));
+			return new Plan(file, category, null, new FileAction(file, null, FileActionType.Failed, category, ex.Message), DateSource.FileSystem);
 		}
 	}
 
-	private string BuildDatedPath(string file, MediaCategory category, string categoryRoot)
+	/// <summary>
+	/// Groups plan indices by (source directory, base name). A group qualifies when it
+	/// has two or more members and at least one photo/video; members are media files
+	/// and sidecar files — other files keep their independent handling.
+	/// </summary>
+	private static Dictionary<int, List<int>> BuildCompanionGroups(Plan[] plans)
 	{
-		var date = _dateResolver.Resolve(file, category);
+		var byKey = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
 
-		return Path.Combine(
-			categoryRoot,
-			date.Year.ToString("D4"),
-			date.Month.ToString("D2"),
-			Path.GetFileName(file));
+		for (var i = 0; i < plans.Length; i++)
+		{
+			var plan = plans[i];
+			var isMedia = plan.Category is MediaCategory.Photo or MediaCategory.Video;
+
+			if (!isMedia && !MediaClassifier.IsSidecar(plan.SourcePath))
+			{
+				continue;
+			}
+
+			var key = Path.GetDirectoryName(plan.SourcePath) + "|" + Path.GetFileNameWithoutExtension(plan.SourcePath);
+
+			if (!byKey.TryGetValue(key, out var list))
+			{
+				byKey[key] = list = [];
+			}
+
+			list.Add(i);
+		}
+
+		var groups = new Dictionary<int, List<int>>();
+
+		foreach (var members in byKey.Values)
+		{
+			if (members.Count < 2 || !members.Any(m => plans[m].Category is MediaCategory.Photo or MediaCategory.Video))
+			{
+				continue;
+			}
+
+			foreach (var member in members)
+			{
+				groups[member] = members;
+			}
+		}
+
+		return groups;
+	}
+
+	/// <summary>The member with the most reliable date wins; photos beat videos on ties.</summary>
+	private static int SelectPrimary(List<int> members, Plan[] plans)
+	{
+		return members
+			.Where(m => plans[m].Category is MediaCategory.Photo or MediaCategory.Video)
+			.OrderBy(m => plans[m].DateSource)
+			.ThenBy(m => plans[m].Category == MediaCategory.Photo ? 0 : 1)
+			.ThenBy(m => m)
+			.First();
 	}
 
 	private static bool PathsEqual(string left, string right)
@@ -238,5 +341,5 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 			|| path.StartsWith(root + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 	}
 
-	private sealed record Plan(string SourcePath, MediaCategory Category, string? DesiredPath, FileAction? EarlyResult);
+	private sealed record Plan(string SourcePath, MediaCategory Category, string? DesiredPath, FileAction? EarlyResult, DateSource DateSource);
 }
