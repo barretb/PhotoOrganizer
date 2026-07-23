@@ -98,6 +98,14 @@ Signature: photos `(size, width, height)`, videos `(size, duration, width, heigh
 
 - [ ] Failing tests (identical signatures → all but oldest renamed `-dupe`; different dimensions same size → not grouped; unreadable metadata not grouped with readable; already-`-dupe` file untouched; rename collision → `-dupe-2`; dry-run no mutations), impl, pass, commit.
 
+### Task 6b: EmptyDirectoryCleaner (added 2026-07-23 mid-build)
+
+**Files:** `src/PhotoOrganizer.Core/EmptyDirectoryCleaner.cs`; test `EmptyDirectoryCleaner_Tests.cs`. Also: `IFileSystem` gains `IEnumerable<string> EnumerateDirectories(string root, bool recurse)` and `void DeleteDirectory(string path)` (non-recursive — throws if not empty); `OrganizeOptions` gains `RemoveEmptyDirectories`; Unknown files route to flat `<source>\Other\` in `OrganizeService` (skip files already under it).
+
+**Produces:** `public sealed class EmptyDirectoryCleaner(IFileSystem fs) { public IReadOnlyList<string> RemoveEmptyDirectories(string root, CancellationToken cancellationToken); }` — deepest-first; a dir is removable when it has no files and no surviving subdirectories; root itself never removed; per-dir failures skipped.
+
+- [ ] Failing tests (empty leaf removed; dir with file kept; parent removed after only child removed; root kept; delete failure skipped, run continues), impl, pass, commit.
+
 ### Task 7: Real adapters
 
 **Files:** `src/PhotoOrganizer.Core/PhysicalFileSystem.cs`, `MetadataReader.cs` (add MetadataExtractor package refs)
