@@ -27,7 +27,7 @@ public class EmptyDirectoryCleaner_Tests
 		_fileSystem.EnumerateDirectories(Root, true).Returns([@"C:\src\empty"]);
 		SetupDirectory(@"C:\src\empty", [], []);
 
-		var removed = CreateSut().RemoveEmptyDirectories(Root, CancellationToken.None);
+		var removed = CreateSut().RemoveEmptyDirectories(Root, null, CancellationToken.None);
 
 		removed.ShouldBe([@"C:\src\empty"]);
 		_fileSystem.Received().DeleteDirectory(@"C:\src\empty");
@@ -39,7 +39,7 @@ public class EmptyDirectoryCleaner_Tests
 		_fileSystem.EnumerateDirectories(Root, true).Returns([@"C:\src\full"]);
 		SetupDirectory(@"C:\src\full", [@"C:\src\full\keep.txt"], []);
 
-		var removed = CreateSut().RemoveEmptyDirectories(Root, CancellationToken.None);
+		var removed = CreateSut().RemoveEmptyDirectories(Root, null, CancellationToken.None);
 
 		removed.ShouldBeEmpty();
 		_fileSystem.DidNotReceiveWithAnyArgs().DeleteDirectory(default!);
@@ -52,7 +52,7 @@ public class EmptyDirectoryCleaner_Tests
 		SetupDirectory(@"C:\src\parent", [], [@"C:\src\parent\child"]);
 		SetupDirectory(@"C:\src\parent\child", [], []);
 
-		var removed = CreateSut().RemoveEmptyDirectories(Root, CancellationToken.None);
+		var removed = CreateSut().RemoveEmptyDirectories(Root, null, CancellationToken.None);
 
 		removed.ShouldBe([@"C:\src\parent\child", @"C:\src\parent"], ignoreOrder: true);
 	}
@@ -63,7 +63,7 @@ public class EmptyDirectoryCleaner_Tests
 		_fileSystem.EnumerateDirectories(Root, true).Returns([]);
 		SetupDirectory(Root, [], []);
 
-		var removed = CreateSut().RemoveEmptyDirectories(Root, CancellationToken.None);
+		var removed = CreateSut().RemoveEmptyDirectories(Root, null, CancellationToken.None);
 
 		removed.ShouldBeEmpty();
 		_fileSystem.DidNotReceiveWithAnyArgs().DeleteDirectory(default!);
@@ -76,7 +76,7 @@ public class EmptyDirectoryCleaner_Tests
 		SetupDirectory(@"C:\src\sub", [@"C:\src\sub\a.jpg"], []);
 		var moving = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"C:\src\sub\a.jpg" };
 
-		var predicted = CreateSut().PredictEmptyDirectories(Root, moving, CancellationToken.None);
+		var predicted = CreateSut().PredictEmptyDirectories(Root, moving, null, CancellationToken.None);
 
 		predicted.ShouldBe([@"C:\src\sub"]);
 		_fileSystem.DidNotReceiveWithAnyArgs().DeleteDirectory(default!);
@@ -89,7 +89,7 @@ public class EmptyDirectoryCleaner_Tests
 		SetupDirectory(@"C:\src\sub", [@"C:\src\sub\a.jpg", @"C:\src\sub\keep.txt"], []);
 		var moving = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"C:\src\sub\a.jpg" };
 
-		var predicted = CreateSut().PredictEmptyDirectories(Root, moving, CancellationToken.None);
+		var predicted = CreateSut().PredictEmptyDirectories(Root, moving, null, CancellationToken.None);
 
 		predicted.ShouldBeEmpty();
 	}
@@ -102,7 +102,7 @@ public class EmptyDirectoryCleaner_Tests
 		SetupDirectory(@"C:\src\parent\child", [@"C:\src\parent\child\a.jpg"], []);
 		var moving = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"C:\src\parent\child\a.jpg" };
 
-		var predicted = CreateSut().PredictEmptyDirectories(Root, moving, CancellationToken.None);
+		var predicted = CreateSut().PredictEmptyDirectories(Root, moving, null, CancellationToken.None);
 
 		predicted.ShouldBe([@"C:\src\parent\child", @"C:\src\parent"], ignoreOrder: true);
 	}
@@ -115,7 +115,7 @@ public class EmptyDirectoryCleaner_Tests
 		SetupDirectory(@"C:\src\empty", [], []);
 		_fileSystem.When(f => f.DeleteDirectory(@"C:\src\locked")).Throw(new IOException("locked"));
 
-		var removed = CreateSut().RemoveEmptyDirectories(Root, CancellationToken.None);
+		var removed = CreateSut().RemoveEmptyDirectories(Root, null, CancellationToken.None);
 
 		removed.ShouldBe([@"C:\src\empty"]);
 	}

@@ -55,8 +55,14 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		using var cancellation = new CancellationTokenSource();
 		Console.CancelKeyPress += (_, e) =>
 		{
-			e.Cancel = true;
-			cancellation.Cancel();
+			// First Ctrl+C: cancel cooperatively. Second Ctrl+C: let the process die,
+			// so a run blocked inside the filesystem can still be killed.
+			if (!cancellation.IsCancellationRequested)
+			{
+				e.Cancel = true;
+				cancellation.Cancel();
+				AnsiConsole.MarkupLine("[yellow]Cancelling — press Ctrl+C again to force quit.[/]");
+			}
 		};
 
 		if (settings.DryRun)
@@ -64,11 +70,14 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 			AnsiConsole.MarkupLine("[yellow]Dry run — no files will be moved or renamed.[/]");
 		}
 
+		var logger = new ProgressLogger();
+
 		try
 		{
-			var organizeResults = RunOrganizePass(settings, source, fileSystem, reader, cancellation.Token);
-			var removedDirectories = RunCleanupPass(settings, source, fileSystem, organizeResults, cancellation.Token);
-			var dupeResults = RunDuplicatePass(settings, source, fileSystem, reader, organizeResults, cancellation.Token);
+			var organizeResults = RunOrganizePass(settings, source, fileSystem, reader, logger, cancellation.Token);
+			var removedDirectories = RunCleanupPass(settings, source, fileSystem, organizeResults, logger, cancellation.Token);
+			var dupeResults = RunDuplicatePass(settings, source, fileSystem, reader, organizeResults, logger, cancellation.Token);
+			logger.Finish();
 
 			RenderPlannedActions(settings, organizeResults, dupeResults, removedDirectories);
 			RenderSummary(organizeResults, dupeResults, removedDirectories);
@@ -76,6 +85,7 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		}
 		catch (OperationCanceledException)
 		{
+			logger.Finish();
 			AnsiConsole.MarkupLine("[red]Cancelled.[/]");
 			return 2;
 		}
@@ -84,36 +94,18 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 	}
 
 	private static IReadOnlyList<FileAction> RunOrganizePass(
-		Settings settings, string source, IFileSystem fileSystem, IMetadataReader reader, CancellationToken cancellationToken)
+		Settings settings, string source, IFileSystem fileSystem, IMetadataReader reader,
+		ProgressLogger logger, CancellationToken cancellationToken)
 	{
 		var service = new OrganizeService(fileSystem, reader);
 		var options = new OrganizeOptions(source, settings.Recurse, settings.DryRun, settings.Threads);
-		IReadOnlyList<FileAction> results = [];
 
-		AnsiConsole.Status().Start("Organizing…", ctx =>
-		{
-			var gate = new object();
-			var processed = 0;
-
-			results = service.Organize(
-				options,
-				file =>
-				{
-					// The callback fires from parallel workers; Status is not thread-safe.
-					lock (gate)
-					{
-						processed++;
-						ctx.Status($"Organizing ({processed}): {Markup.Escape(Path.GetFileName(file))}");
-					}
-				},
-				cancellationToken);
-		});
-
-		return results;
+		return service.Organize(options, logger.Report, cancellationToken);
 	}
 
 	private static IReadOnlyList<string> RunCleanupPass(
-		Settings settings, string source, IFileSystem fileSystem, IReadOnlyList<FileAction> organizeResults, CancellationToken cancellationToken)
+		Settings settings, string source, IFileSystem fileSystem, IReadOnlyList<FileAction> organizeResults,
+		ProgressLogger logger, CancellationToken cancellationToken)
 	{
 		if (!settings.RemoveEmpty)
 		{
@@ -121,7 +113,6 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		}
 
 		var cleaner = new EmptyDirectoryCleaner(fileSystem);
-		IReadOnlyList<string> removed = [];
 
 		if (settings.DryRun)
 		{
@@ -130,25 +121,15 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 				.Select(r => r.SourcePath)
 				.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-			AnsiConsole.Status().Start("Predicting empty directories…", _ =>
-			{
-				removed = cleaner.PredictEmptyDirectories(source, departing, cancellationToken);
-			});
-		}
-		else
-		{
-			AnsiConsole.Status().Start("Removing empty directories…", _ =>
-			{
-				removed = cleaner.RemoveEmptyDirectories(source, cancellationToken);
-			});
+			return cleaner.PredictEmptyDirectories(source, departing, logger.Report, cancellationToken);
 		}
 
-		return removed;
+		return cleaner.RemoveEmptyDirectories(source, logger.Report, cancellationToken);
 	}
 
 	private static IReadOnlyList<FileAction> RunDuplicatePass(
 		Settings settings, string source, IFileSystem fileSystem, IMetadataReader reader,
-		IReadOnlyList<FileAction> organizeResults, CancellationToken cancellationToken)
+		IReadOnlyList<FileAction> organizeResults, ProgressLogger logger, CancellationToken cancellationToken)
 	{
 		if (!settings.FindDupes)
 		{
@@ -156,20 +137,14 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		}
 
 		var finder = new DuplicateFinder(fileSystem, reader);
-		IReadOnlyList<FileAction> results = [];
 
-		AnsiConsole.Status().Start("Scanning for duplicates…", ctx =>
-		{
-			results = finder.FlagDuplicates(
-				source,
-				settings.DryRun,
-				settings.DryRun ? organizeResults : [],
-				settings.Threads,
-				file => ctx.Status($"Scanning for duplicates: {Markup.Escape(Path.GetFileName(file))}"),
-				cancellationToken);
-		});
-
-		return results;
+		return finder.FlagDuplicates(
+			source,
+			settings.DryRun,
+			settings.DryRun ? organizeResults : [],
+			settings.Threads,
+			logger.Report,
+			cancellationToken);
 	}
 
 	private static void RenderPlannedActions(

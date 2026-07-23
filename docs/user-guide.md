@@ -73,7 +73,30 @@ Combined with `--dry-run`, the duplicate pass previews accurately: files that th
 organize pass *would* move into `Photos\` or `Videos\` are included in the
 comparison at their planned locations, alongside files already organized.
 
+## Reading the progress log
+
+Every run prints a timestamped log line when a phase starts and finishes, with a
+count and duration, e.g.:
+
+```
+[13:59:05] Scanning for files…
+[13:59:07]   12,400 — IMG_4410.jpg
+[13:59:12] Scanning for files finished — 182,563 item(s) in 6.8s
+[13:59:12] Reading file metadata…
+```
+
+During long phases a progress line appears every couple of seconds showing how
+far along the run is and which file is being processed — so if a run looks
+stuck, the log tells you exactly which phase and file it is on. Files that take
+unusually long to read (more than a few seconds, common on network drives)
+produce a yellow warning naming the file.
+
+On very large libraries, expect `Planning destinations` and `Collecting file
+sizes` to take a while on network drives — they check the destination folder
+for every file. The log now makes that visible instead of silent.
+
 ## Stopping a run
 
-Press `Ctrl+C` to cancel. Files already moved stay where they are; running the
-tool again picks up where it left off.
+Press `Ctrl+C` once to cancel gracefully — files already moved stay where they
+are, and running the tool again picks up where it left off. If the run is stuck
+inside a slow network operation, press `Ctrl+C` a second time to force quit.

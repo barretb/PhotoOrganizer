@@ -1,4 +1,13 @@
 namespace PhotoOrganizer.Core;
 
-/// <summary>MaxDegreeOfParallelism of null uses the processor count.</summary>
-public sealed record OrganizeOptions(string SourcePath, bool Recurse, bool DryRun, int? MaxDegreeOfParallelism = null);
+/// <summary>
+/// MaxDegreeOfParallelism of null uses the processor count. SlowFileThreshold of
+/// null uses <see cref="OrganizeService.DefaultSlowFileThreshold"/>; files whose
+/// metadata read exceeds it produce a progress warning.
+/// </summary>
+public sealed record OrganizeOptions(
+	string SourcePath,
+	bool Recurse,
+	bool DryRun,
+	int? MaxDegreeOfParallelism = null,
+	TimeSpan? SlowFileThreshold = null);
