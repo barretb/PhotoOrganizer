@@ -16,9 +16,37 @@ public class OrganizeService_Organize_Tests
 		return new OrganizeService(_fileSystem, _reader);
 	}
 
+	/// <summary>
+	/// Mirrors the service's enumeration strategy: top-level files come from a
+	/// non-recursive scan of the source; recursion happens per top-level directory.
+	/// </summary>
 	private void SetupFiles(bool recurse, params string[] files)
 	{
-		_fileSystem.EnumerateFiles(Source, recurse).Returns(files);
+		var topLevel = files.Where(f => Path.GetDirectoryName(f) == Source).ToArray();
+		_fileSystem.EnumerateFiles(Source, false).Returns(topLevel);
+
+		if (!recurse)
+		{
+			return;
+		}
+
+		var byTopDirectory = files
+			.Where(f => Path.GetDirectoryName(f) != Source)
+			.GroupBy(GetTopLevelDirectory)
+			.ToList();
+
+		_fileSystem.EnumerateDirectories(Source, false).Returns(byTopDirectory.Select(g => g.Key).ToArray());
+
+		foreach (var group in byTopDirectory)
+		{
+			_fileSystem.EnumerateFiles(group.Key, true).Returns(group.ToArray());
+		}
+	}
+
+	private static string GetTopLevelDirectory(string file)
+	{
+		var relative = file.Substring(Source.Length + 1);
+		return Path.Combine(Source, relative.Split(Path.DirectorySeparatorChar)[0]);
 	}
 
 	private void SetupTakenAt(string path, MediaCategory category, DateTime takenAt)
@@ -64,16 +92,30 @@ public class OrganizeService_Organize_Tests
 	}
 
 	[Fact]
-	public void SkipsFiles_GivenAlreadyInOutputFolders()
+	public void DoesNotEnumerateOutputFolders_GivenRecurse()
 	{
-		SetupFiles(true,
-			@"C:\src\Photos\2020\01\x.jpg",
-			@"C:\src\Videos\2020\01\y.mp4",
-			@"C:\src\Other\z.txt");
+		_fileSystem.EnumerateFiles(Source, false).Returns([]);
+		_fileSystem.EnumerateDirectories(Source, false).Returns(
+			[@"C:\src\Photos", @"C:\src\Videos", @"C:\src\Other", @"C:\src\sub"]);
+		_fileSystem.EnumerateFiles(@"C:\src\sub", true).Returns([@"C:\src\sub\a.jpg"]);
+		SetupTakenAt(@"C:\src\sub\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
 
 		var results = CreateSut().Organize(new OrganizeOptions(Source, Recurse: true, DryRun: false), null, CancellationToken.None);
 
-		results.ShouldAllBe(r => r.Type == FileActionType.Skipped);
+		results.Single().SourcePath.ShouldBe(@"C:\src\sub\a.jpg");
+		_fileSystem.DidNotReceive().EnumerateFiles(@"C:\src\Photos", true);
+		_fileSystem.DidNotReceive().EnumerateFiles(@"C:\src\Videos", true);
+		_fileSystem.DidNotReceive().EnumerateFiles(@"C:\src\Other", true);
+	}
+
+	[Fact]
+	public void SkipsFile_GivenEnumerationStillYieldsAnOutputFile()
+	{
+		_fileSystem.EnumerateFiles(Source, false).Returns([@"C:\src\Photos\2020\01\x.jpg"]);
+
+		var results = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+
+		results.Single().Type.ShouldBe(FileActionType.Skipped);
 		_fileSystem.DidNotReceiveWithAnyArgs().MoveFile(default!, default!);
 	}
 
@@ -106,6 +148,30 @@ public class OrganizeService_Organize_Tests
 	}
 
 	[Fact]
+	public void AssignsSuffixesInEnumerationOrder_GivenParallelProcessing()
+	{
+		var files = Enumerable.Range(1, 8)
+			.Select(i => Path.Combine(Source, $"sub{i}", "a.jpg"))
+			.ToArray();
+		SetupFiles(true, files);
+
+		foreach (var file in files)
+		{
+			SetupTakenAt(file, MediaCategory.Photo, new DateTime(2021, 5, 10));
+		}
+
+		var results = CreateSut().Organize(new OrganizeOptions(Source, Recurse: true, DryRun: true), null, CancellationToken.None);
+
+		results[0].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.jpg");
+
+		for (var i = 1; i < files.Length; i++)
+		{
+			results[i].SourcePath.ShouldBe(files[i]);
+			results[i].DestinationPath.ShouldBe($@"C:\src\Photos\2021\05\a-{i + 1}.jpg");
+		}
+	}
+
+	[Fact]
 	public void FallsBackToFileDate_GivenReaderThrows()
 	{
 		SetupFiles(false, @"C:\src\a.jpg");
@@ -132,5 +198,18 @@ public class OrganizeService_Organize_Tests
 		results[0].Type.ShouldBe(FileActionType.Failed);
 		results[0].Error.ShouldNotBeNull();
 		results[1].Type.ShouldBe(FileActionType.Moved);
+	}
+
+	[Fact]
+	public void ProcessesAllFiles_GivenSingleThreadRequested()
+	{
+		SetupFiles(false, @"C:\src\a.jpg", @"C:\src\b.txt");
+		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
+
+		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, MaxDegreeOfParallelism: 1);
+		var results = CreateSut().Organize(options, null, CancellationToken.None);
+
+		results.Count.ShouldBe(2);
+		results.ShouldAllBe(r => r.Type == FileActionType.Moved);
 	}
 }

@@ -12,33 +12,53 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 	/// lets a dry run include files that pass 1 only plans to move: each planned photo or
 	/// video is treated as if it already lived at its planned destination, while its
 	/// size, metadata, and dates are read from the still-in-place source file.
+	/// Metadata is only read for files whose category and size collide with another
+	/// file's — everything else is proven unique by size alone.
 	/// </summary>
 	public IReadOnlyList<FileAction> FlagDuplicates(
 		string organizedRoot,
 		bool dryRun,
 		IReadOnlyList<FileAction> plannedMoves,
+		int? maxDegreeOfParallelism,
 		Action<string>? onFile,
 		CancellationToken cancellationToken)
 	{
-		var candidates = CollectCandidates(organizedRoot, onFile, cancellationToken);
-		candidates.AddRange(CollectPlannedCandidates(plannedMoves, cancellationToken));
+		var entries = CollectEntries(organizedRoot, plannedMoves, onFile, cancellationToken);
 		var plannedPaths = plannedMoves
 			.Where(m => m.DestinationPath is not null)
 			.Select(m => m.DestinationPath!)
 			.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+		var collidingEntries = entries
+			.GroupBy(e => (e.Category, e.Size))
+			.Where(g => g.Count() > 1)
+			.SelectMany(g => g)
+			.ToList();
+
+		var signatures = new Signature[collidingEntries.Count];
+
+		Parallel.ForEach(
+			collidingEntries.Select((entry, index) => (entry, index)),
+			ParallelismDefaults.Build(maxDegreeOfParallelism, cancellationToken),
+			item => signatures[item.index] = BuildSignature(item.entry.ReadPath, item.entry.Category, item.entry.Size));
+
 		var results = new List<FileAction>();
 		var plannedDestinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-		foreach (var group in candidates.GroupBy(c => c.Signature))
+		var groups = collidingEntries
+			.Select((entry, index) => (Entry: entry, Signature: signatures[index]))
+			.GroupBy(x => x.Signature);
+
+		foreach (var group in groups)
 		{
-			var members = group.OrderBy(c => FileDate(c.ReadPath)).ToList();
+			var members = group.OrderBy(x => FileDate(x.Entry.ReadPath)).ToList();
 
 			// The earliest file keeps its name; the rest are flagged.
-			foreach (var candidate in members.Skip(1))
+			foreach (var (entry, _) in members.Skip(1))
 			{
 				try
 				{
-					var desired = UniqueNameGenerator.AppendSuffix(candidate.Path, "-dupe");
+					var desired = UniqueNameGenerator.AppendSuffix(entry.Path, "-dupe");
 					var destination = UniqueNameGenerator.MakeUnique(
 						desired,
 						p => plannedDestinations.Contains(p) || plannedPaths.Contains(p) || _fileSystem.FileExists(p));
@@ -47,14 +67,14 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 
 					if (!dryRun)
 					{
-						_fileSystem.MoveFile(candidate.Path, destination);
+						_fileSystem.MoveFile(entry.Path, destination);
 					}
 
-					results.Add(new FileAction(candidate.Path, destination, FileActionType.MovedRenamed, candidate.Category));
+					results.Add(new FileAction(entry.Path, destination, FileActionType.MovedRenamed, entry.Category));
 				}
 				catch (Exception ex)
 				{
-					results.Add(new FileAction(candidate.Path, null, FileActionType.Failed, candidate.Category, ex.Message));
+					results.Add(new FileAction(entry.Path, null, FileActionType.Failed, entry.Category, ex.Message));
 				}
 			}
 		}
@@ -62,7 +82,8 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 		return results;
 	}
 
-	private List<Candidate> CollectCandidates(string organizedRoot, Action<string>? onFile, CancellationToken cancellationToken)
+	private List<Entry> CollectEntries(
+		string organizedRoot, IReadOnlyList<FileAction> plannedMoves, Action<string>? onFile, CancellationToken cancellationToken)
 	{
 		var roots = new (string Root, MediaCategory Category)[]
 		{
@@ -70,7 +91,7 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 			(Path.Combine(organizedRoot, OrganizeService.VideosFolderName), MediaCategory.Video),
 		};
 
-		var candidates = new List<Candidate>();
+		var entries = new List<Entry>();
 
 		foreach (var (root, category) in roots)
 		{
@@ -89,16 +110,9 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 					continue;
 				}
 
-				candidates.Add(new Candidate(file, file, category, BuildSignature(file, category)));
+				entries.Add(new Entry(file, file, category, _fileSystem.GetFileSize(file)));
 			}
 		}
-
-		return candidates;
-	}
-
-	private List<Candidate> CollectPlannedCandidates(IReadOnlyList<FileAction> plannedMoves, CancellationToken cancellationToken)
-	{
-		var candidates = new List<Candidate>();
 
 		foreach (var move in plannedMoves)
 		{
@@ -116,24 +130,20 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 				continue;
 			}
 
-			candidates.Add(new Candidate(
-				move.DestinationPath,
-				move.SourcePath,
-				move.Category,
-				BuildSignature(move.SourcePath, move.Category)));
+			onFile?.Invoke(move.SourcePath);
+			entries.Add(new Entry(move.DestinationPath, move.SourcePath, move.Category, _fileSystem.GetFileSize(move.SourcePath)));
 		}
 
-		return candidates;
+		return entries;
 	}
 
-	private Signature BuildSignature(string file, MediaCategory category)
+	private Signature BuildSignature(string readPath, MediaCategory category, long size)
 	{
-		var size = _fileSystem.GetFileSize(file);
 		MediaMetadata metadata;
 
 		try
 		{
-			metadata = _metadataReader.Read(file, category);
+			metadata = _metadataReader.Read(readPath, category);
 		}
 		catch
 		{
@@ -163,5 +173,5 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 	private sealed record Signature(MediaCategory Category, long Size, int? Width, int? Height, TimeSpan? Duration, bool HasMetadata);
 
 	/// <summary>Path is the file's (possibly planned) location in the organized tree; ReadPath is where its bytes live now.</summary>
-	private sealed record Candidate(string Path, string ReadPath, MediaCategory Category, Signature Signature);
+	private sealed record Entry(string Path, string ReadPath, MediaCategory Category, long Size);
 }
