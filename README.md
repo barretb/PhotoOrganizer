@@ -36,6 +36,13 @@ See [docs/user-guide.md](docs/user-guide.md) for the full user manual.
 - The organize pass never descends into the `Photos\`/`Videos\`/`Other\` output
   trees, so re-runs over an already-organized library are near-instant.
 
+## Progress and cancellation
+
+Core passes stream `ProgressUpdate` records (phase, processed/total, current
+path, optional slow-file warning) to a callback; the CLI's `ProgressLogger`
+renders them as timestamped phase start/finish lines, throttled progress lines,
+and immediate warnings. Ctrl+C cancels cooperatively; a second Ctrl+C force-kills.
+
 ## Project structure
 
 ```

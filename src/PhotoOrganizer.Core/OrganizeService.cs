@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace PhotoOrganizer.Core;
 
 public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader metadataReader)
@@ -6,29 +8,52 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 	public const string VideosFolderName = "Videos";
 	public const string OtherFolderName = "Other";
 
+	public static readonly TimeSpan DefaultSlowFileThreshold = TimeSpan.FromSeconds(3);
+
 	private readonly IFileSystem _fileSystem = fileSystem;
 	private readonly DateResolver _dateResolver = new(metadataReader, fileSystem);
 
-	public IReadOnlyList<FileAction> Organize(OrganizeOptions options, Action<string>? onFile, CancellationToken cancellationToken)
+	public IReadOnlyList<FileAction> Organize(OrganizeOptions options, Action<ProgressUpdate>? onProgress, CancellationToken cancellationToken)
 	{
 		var photosRoot = Path.Combine(options.SourcePath, PhotosFolderName);
 		var videosRoot = Path.Combine(options.SourcePath, VideosFolderName);
 		var otherRoot = Path.Combine(options.SourcePath, OtherFolderName);
-
-		var files = EnumerateCandidateFiles(options, photosRoot, videosRoot, otherRoot).ToList();
+		var slowThreshold = options.SlowFileThreshold ?? DefaultSlowFileThreshold;
 		var parallelOptions = ParallelismDefaults.Build(options.MaxDegreeOfParallelism, cancellationToken);
+
+		// Phase 0 (sequential): find candidate files.
+		var files = new List<string>();
+
+		foreach (var file in EnumerateCandidateFiles(options, photosRoot, videosRoot, otherRoot))
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			files.Add(file);
+			onProgress?.Invoke(new ProgressUpdate(ProgressPhase.Enumerating, files.Count, null, file));
+		}
 
 		// Phase 1 (parallel): classify and resolve dates — the metadata reads dominate runtime.
 		// Results land in an index-addressed array so ordering stays deterministic.
 		var plans = new Plan[files.Count];
+		var metadataProcessed = 0;
 
 		Parallel.ForEach(
 			files.Select((path, index) => (path, index)),
 			parallelOptions,
 			item =>
 			{
-				onFile?.Invoke(item.path);
+				var started = Stopwatch.GetTimestamp();
 				plans[item.index] = BuildPlan(item.path, photosRoot, videosRoot, otherRoot);
+				var elapsed = Stopwatch.GetElapsedTime(started);
+				var processed = Interlocked.Increment(ref metadataProcessed);
+
+				if (elapsed >= slowThreshold)
+				{
+					onProgress?.Invoke(new ProgressUpdate(
+						ProgressPhase.ReadingMetadata, processed, files.Count, item.path,
+						$"Slow file: {item.path} took {elapsed.TotalSeconds:F1}s to read"));
+				}
+
+				onProgress?.Invoke(new ProgressUpdate(ProgressPhase.ReadingMetadata, processed, files.Count, item.path));
 			});
 
 		// Phase 2 (sequential): assign collision-free destinations in enumeration order.
@@ -38,7 +63,10 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 
 		for (var i = 0; i < plans.Length; i++)
 		{
+			cancellationToken.ThrowIfCancellationRequested();
+
 			var plan = plans[i];
+			onProgress?.Invoke(new ProgressUpdate(ProgressPhase.PlanningDestinations, i + 1, plans.Length, plan.SourcePath));
 
 			if (plan.EarlyResult is { } early)
 			{
@@ -66,6 +94,8 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 
 		// Phase 3 (parallel): perform the moves — every destination is already unique,
 		// so no two moves can target the same path.
+		var movesProcessed = 0;
+
 		Parallel.ForEach(moves, parallelOptions, move =>
 		{
 			try
@@ -78,6 +108,9 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 				results[move.Index] = new FileAction(
 					move.SourcePath, null, FileActionType.Failed, results[move.Index].Category, ex.Message);
 			}
+
+			onProgress?.Invoke(new ProgressUpdate(
+				ProgressPhase.MovingFiles, Interlocked.Increment(ref movesProcessed), moves.Count, move.SourcePath));
 		});
 
 		return results;

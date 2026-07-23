@@ -20,10 +20,10 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 		bool dryRun,
 		IReadOnlyList<FileAction> plannedMoves,
 		int? maxDegreeOfParallelism,
-		Action<string>? onFile,
+		Action<ProgressUpdate>? onProgress,
 		CancellationToken cancellationToken)
 	{
-		var entries = CollectEntries(organizedRoot, plannedMoves, onFile, cancellationToken);
+		var entries = CollectEntries(organizedRoot, plannedMoves, onProgress, cancellationToken);
 		var plannedPaths = plannedMoves
 			.Where(m => m.DestinationPath is not null)
 			.Select(m => m.DestinationPath!)
@@ -36,11 +36,28 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 			.ToList();
 
 		var signatures = new Signature[collidingEntries.Count];
+		var signaturesProcessed = 0;
 
 		Parallel.ForEach(
 			collidingEntries.Select((entry, index) => (entry, index)),
 			ParallelismDefaults.Build(maxDegreeOfParallelism, cancellationToken),
-			item => signatures[item.index] = BuildSignature(item.entry.ReadPath, item.entry.Category, item.entry.Size));
+			item =>
+			{
+				var started = System.Diagnostics.Stopwatch.GetTimestamp();
+				signatures[item.index] = BuildSignature(item.entry.ReadPath, item.entry.Category, item.entry.Size);
+				var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+				var processed = Interlocked.Increment(ref signaturesProcessed);
+
+				if (elapsed >= OrganizeService.DefaultSlowFileThreshold)
+				{
+					onProgress?.Invoke(new ProgressUpdate(
+						ProgressPhase.ReadingMetadata, processed, collidingEntries.Count, item.entry.ReadPath,
+						$"Slow file: {item.entry.ReadPath} took {elapsed.TotalSeconds:F1}s to read"));
+				}
+
+				onProgress?.Invoke(new ProgressUpdate(
+					ProgressPhase.ReadingMetadata, processed, collidingEntries.Count, item.entry.ReadPath));
+			});
 
 		var results = new List<FileAction>();
 		var plannedDestinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -49,9 +66,16 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 			.Select((entry, index) => (Entry: entry, Signature: signatures[index]))
 			.GroupBy(x => x.Signature);
 
+		var compared = 0;
+
 		foreach (var group in groups)
 		{
+			cancellationToken.ThrowIfCancellationRequested();
+
 			var members = group.OrderBy(x => FileDate(x.Entry.ReadPath)).ToList();
+			compared += members.Count;
+			onProgress?.Invoke(new ProgressUpdate(
+				ProgressPhase.ComparingCandidates, compared, collidingEntries.Count, members[0].Entry.Path));
 
 			// The earliest file keeps its name; the rest are flagged.
 			foreach (var (entry, _) in members.Skip(1))
@@ -83,7 +107,7 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 	}
 
 	private List<Entry> CollectEntries(
-		string organizedRoot, IReadOnlyList<FileAction> plannedMoves, Action<string>? onFile, CancellationToken cancellationToken)
+		string organizedRoot, IReadOnlyList<FileAction> plannedMoves, Action<ProgressUpdate>? onProgress, CancellationToken cancellationToken)
 	{
 		var roots = new (string Root, MediaCategory Category)[]
 		{
@@ -103,7 +127,6 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 			foreach (var file in _fileSystem.EnumerateFiles(root, true))
 			{
 				cancellationToken.ThrowIfCancellationRequested();
-				onFile?.Invoke(file);
 
 				if (DupeSuffixPattern().IsMatch(Path.GetFileNameWithoutExtension(file)))
 				{
@@ -111,6 +134,7 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 				}
 
 				entries.Add(new Entry(file, file, category, _fileSystem.GetFileSize(file)));
+				onProgress?.Invoke(new ProgressUpdate(ProgressPhase.CollectingFileSizes, entries.Count, null, file));
 			}
 		}
 
@@ -130,8 +154,8 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 				continue;
 			}
 
-			onFile?.Invoke(move.SourcePath);
 			entries.Add(new Entry(move.DestinationPath, move.SourcePath, move.Category, _fileSystem.GetFileSize(move.SourcePath)));
+			onProgress?.Invoke(new ProgressUpdate(ProgressPhase.CollectingFileSizes, entries.Count, null, move.SourcePath));
 		}
 
 		return entries;
