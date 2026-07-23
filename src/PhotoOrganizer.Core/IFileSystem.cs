@@ -4,6 +4,8 @@ public interface IFileSystem
 {
 	IEnumerable<string> EnumerateFiles(string root, bool recurse);
 
+	IEnumerable<string> EnumerateDirectories(string root, bool recurse);
+
 	bool FileExists(string path);
 
 	bool DirectoryExists(string path);
@@ -12,6 +14,9 @@ public interface IFileSystem
 
 	/// <summary>Moves a file; must throw rather than overwrite an existing destination.</summary>
 	void MoveFile(string sourcePath, string destinationPath);
+
+	/// <summary>Deletes a directory non-recursively; must throw if it is not empty.</summary>
+	void DeleteDirectory(string path);
 
 	DateTime GetCreationTime(string path);
 

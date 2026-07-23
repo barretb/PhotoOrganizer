@@ -1,0 +1,165 @@
+using NSubstitute;
+using Shouldly;
+
+namespace PhotoOrganizer.Core.Tests;
+
+public class DuplicateFinder_Tests
+{
+	private const string Root = @"C:\src";
+	private const string PhotosRoot = @"C:\src\Photos";
+	private const string VideosRoot = @"C:\src\Videos";
+
+	private readonly IFileSystem _fileSystem = Substitute.For<IFileSystem>();
+	private readonly IMetadataReader _reader = Substitute.For<IMetadataReader>();
+
+	public DuplicateFinder_Tests()
+	{
+		_fileSystem.DirectoryExists(PhotosRoot).Returns(true);
+		_fileSystem.DirectoryExists(VideosRoot).Returns(true);
+		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([]);
+		_fileSystem.EnumerateFiles(VideosRoot, true).Returns([]);
+	}
+
+	private DuplicateFinder CreateSut()
+	{
+		return new DuplicateFinder(_fileSystem, _reader);
+	}
+
+	private void SetupPhoto(string path, long size, int? width, int? height, DateTime fileDate)
+	{
+		_fileSystem.GetFileSize(path).Returns(size);
+		_fileSystem.GetCreationTime(path).Returns(fileDate);
+		_fileSystem.GetLastWriteTime(path).Returns(fileDate);
+		_reader.Read(path, MediaCategory.Photo).Returns(new MediaMetadata(null, width, height, null));
+	}
+
+	private void SetupVideo(string path, long size, int? width, int? height, TimeSpan? duration, DateTime fileDate)
+	{
+		_fileSystem.GetFileSize(path).Returns(size);
+		_fileSystem.GetCreationTime(path).Returns(fileDate);
+		_fileSystem.GetLastWriteTime(path).Returns(fileDate);
+		_reader.Read(path, MediaCategory.Video).Returns(new MediaMetadata(null, width, height, duration));
+	}
+
+	[Fact]
+	public void RenamesAllButOldest_GivenIdenticalSignatures()
+	{
+		var a = @"C:\src\Photos\2020\01\a.jpg";
+		var b = @"C:\src\Photos\2020\02\b.jpg";
+		var c = @"C:\src\Photos\2021\03\c.jpg";
+		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([a, b, c]);
+		SetupPhoto(a, 1000, 640, 480, new DateTime(2020, 1, 1));
+		SetupPhoto(b, 1000, 640, 480, new DateTime(2020, 2, 1));
+		SetupPhoto(c, 1000, 640, 480, new DateTime(2021, 3, 1));
+
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, null, CancellationToken.None);
+
+		results.Count.ShouldBe(2);
+		_fileSystem.DidNotReceive().MoveFile(a, Arg.Any<string>());
+		_fileSystem.Received().MoveFile(b, @"C:\src\Photos\2020\02\b-dupe.jpg");
+		_fileSystem.Received().MoveFile(c, @"C:\src\Photos\2021\03\c-dupe.jpg");
+	}
+
+	[Fact]
+	public void DoesNotGroup_GivenDifferentDimensions()
+	{
+		var a = @"C:\src\Photos\2020\01\a.jpg";
+		var b = @"C:\src\Photos\2020\01\b.jpg";
+		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([a, b]);
+		SetupPhoto(a, 1000, 640, 480, new DateTime(2020, 1, 1));
+		SetupPhoto(b, 1000, 800, 600, new DateTime(2020, 1, 2));
+
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, null, CancellationToken.None);
+
+		results.ShouldBeEmpty();
+		_fileSystem.DidNotReceiveWithAnyArgs().MoveFile(default!, default!);
+	}
+
+	[Fact]
+	public void DoesNotGroup_GivenDifferentDurations()
+	{
+		var a = @"C:\src\Videos\2020\01\a.mp4";
+		var b = @"C:\src\Videos\2020\01\b.mp4";
+		_fileSystem.EnumerateFiles(VideosRoot, true).Returns([a, b]);
+		SetupVideo(a, 5000, 1920, 1080, TimeSpan.FromSeconds(10), new DateTime(2020, 1, 1));
+		SetupVideo(b, 5000, 1920, 1080, TimeSpan.FromSeconds(20), new DateTime(2020, 1, 2));
+
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, null, CancellationToken.None);
+
+		results.ShouldBeEmpty();
+	}
+
+	[Fact]
+	public void DoesNotGroupUnreadableWithReadable_GivenSameSize()
+	{
+		var a = @"C:\src\Photos\2020\01\a.jpg";
+		var b = @"C:\src\Photos\2020\01\b.jpg";
+		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([a, b]);
+		SetupPhoto(a, 1000, 640, 480, new DateTime(2020, 1, 1));
+		SetupPhoto(b, 1000, null, null, new DateTime(2020, 1, 2));
+
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, null, CancellationToken.None);
+
+		results.ShouldBeEmpty();
+	}
+
+	[Fact]
+	public void GroupsUnreadableFiles_GivenSameSize()
+	{
+		var a = @"C:\src\Photos\2020\01\a.jpg";
+		var b = @"C:\src\Photos\2020\01\b.jpg";
+		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([a, b]);
+		SetupPhoto(a, 1000, null, null, new DateTime(2020, 1, 1));
+		SetupPhoto(b, 1000, null, null, new DateTime(2020, 1, 2));
+
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, null, CancellationToken.None);
+
+		results.Single().SourcePath.ShouldBe(b);
+	}
+
+	[Fact]
+	public void ExcludesAlreadyFlaggedFiles_GivenDupeSuffix()
+	{
+		var a = @"C:\src\Photos\2020\01\a.jpg";
+		var b = @"C:\src\Photos\2020\01\a-dupe.jpg";
+		var c = @"C:\src\Photos\2020\01\a-dupe-2.jpg";
+		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([a, b, c]);
+		SetupPhoto(a, 1000, 640, 480, new DateTime(2020, 1, 1));
+		SetupPhoto(b, 1000, 640, 480, new DateTime(2020, 1, 2));
+		SetupPhoto(c, 1000, 640, 480, new DateTime(2020, 1, 3));
+
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, null, CancellationToken.None);
+
+		results.ShouldBeEmpty();
+	}
+
+	[Fact]
+	public void UsesDupeTwoSuffix_GivenDupeNameTaken()
+	{
+		var a = @"C:\src\Photos\2020\01\a.jpg";
+		var b = @"C:\src\Photos\2020\01\b.jpg";
+		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([a, b]);
+		SetupPhoto(a, 1000, 640, 480, new DateTime(2020, 1, 1));
+		SetupPhoto(b, 1000, 640, 480, new DateTime(2020, 1, 2));
+		_fileSystem.FileExists(@"C:\src\Photos\2020\01\b-dupe.jpg").Returns(true);
+
+		CreateSut().FlagDuplicates(Root, dryRun: false, null, CancellationToken.None);
+
+		_fileSystem.Received().MoveFile(b, @"C:\src\Photos\2020\01\b-dupe-2.jpg");
+	}
+
+	[Fact]
+	public void PerformsNoMutations_GivenDryRun()
+	{
+		var a = @"C:\src\Photos\2020\01\a.jpg";
+		var b = @"C:\src\Photos\2020\01\b.jpg";
+		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([a, b]);
+		SetupPhoto(a, 1000, 640, 480, new DateTime(2020, 1, 1));
+		SetupPhoto(b, 1000, 640, 480, new DateTime(2020, 1, 2));
+
+		var results = CreateSut().FlagDuplicates(Root, dryRun: true, null, CancellationToken.None);
+
+		results.Single().DestinationPath.ShouldBe(@"C:\src\Photos\2020\01\b-dupe.jpg");
+		_fileSystem.DidNotReceiveWithAnyArgs().MoveFile(default!, default!);
+	}
+}
