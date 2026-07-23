@@ -9,7 +9,7 @@ optional second pass that flags likely duplicate files.
 ## CLI
 
 ```
-photoorganizer <source-path> [--recurse] [--find-dupes] [--dry-run]
+photoorganizer <source-path> [--recurse] [--find-dupes] [--dry-run] [--remove-empty]
 ```
 
 | Argument / option | Meaning |
@@ -18,6 +18,7 @@ photoorganizer <source-path> [--recurse] [--find-dupes] [--dry-run]
 | `--recurse` / `-r` | Also scan subdirectories of the source. |
 | `--find-dupes` | After organizing, run a second pass over the organized tree flagging likely duplicates. |
 | `--dry-run` | Print every planned move/rename; touch nothing. |
+| `--remove-empty` | After organizing, remove directories under the source that are left empty. |
 
 ## Pass 1 — Organize
 
@@ -26,7 +27,8 @@ photoorganizer <source-path> [--recurse] [--find-dupes] [--dry-run]
 2. Classify by extension:
    - **Photos**: jpg, jpeg, png, gif, bmp, tiff, tif, heic, heif, webp, cr2, nef, arw, dng, orf, rw2
    - **Videos**: mp4, mov, avi, mkv, wmv, m4v, mpg, mpeg, 3gp, webm, mts, m2ts
-   - Anything else is left untouched.
+   - Anything else is **Other** and is moved to a flat `<source>\Other\` folder
+     (no year/month subfolders). Files already under `<source>\Other\` are skipped.
 3. Resolve the file's date:
    - Metadata first, via the MetadataExtractor package — EXIF `DateTimeOriginal`
      (falling back to EXIF `DateTime`) for photos; QuickTime/MP4 creation date for videos.
@@ -34,6 +36,15 @@ photoorganizer <source-path> [--recurse] [--find-dupes] [--dry-run]
 4. Move to `<source>\{Photos|Videos}\yyyy\MM\<filename>`.
    - `MM` is zero-padded numeric (`2023\07`).
    - If the destination name exists, append `-2`, `-3`, … before the extension until unique.
+
+## Empty-directory cleanup (`--remove-empty`)
+
+After pass 1 (not in dry-run), every directory under the source — excluding the
+source root itself — that contains no files and no subdirectories is removed,
+deepest-first so emptied parents are also removed. Deletion uses the
+**non-recursive** directory delete API, which throws if the directory is not
+empty: a folder containing any file can never be removed. Failures are reported
+and skipped.
 
 ## Pass 2 — Duplicate flagging (`--find-dupes`)
 
@@ -50,7 +61,8 @@ photoorganizer <source-path> [--recurse] [--find-dupes] [--dry-run]
 
 ## Safety guarantees (hard requirements)
 
-- The application **never deletes** a file.
+- The application **never deletes** a file. (`--remove-empty` removes only
+  directories proven empty via a non-recursive delete that throws otherwise.)
 - The application **never overwrites** a file: every move/rename first computes a
   destination name that does not exist; moves use non-overwriting APIs so a race
   still cannot clobber a file.
