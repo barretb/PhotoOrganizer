@@ -39,12 +39,14 @@ photoorganizer <source-path> [--recurse] [--find-dupes] [--dry-run] [--remove-em
 
 ## Empty-directory cleanup (`--remove-empty`)
 
-After pass 1 (not in dry-run), every directory under the source — excluding the
-source root itself — that contains no files and no subdirectories is removed,
-deepest-first so emptied parents are also removed. Deletion uses the
-**non-recursive** directory delete API, which throws if the directory is not
-empty: a folder containing any file can never be removed. Failures are reported
-and skipped.
+After pass 1, every directory under the source — excluding the source root
+itself — that contains no files and no subdirectories is removed, deepest-first
+so emptied parents are also removed. Deletion uses the **non-recursive**
+directory delete API, which throws if the directory is not empty: a folder
+containing any file can never be removed. Failures are reported and skipped.
+
+In a dry run nothing is deleted; instead the sweep predicts which directories
+would be empty once the planned moves had happened and lists them.
 
 ## Pass 2 — Duplicate flagging (`--find-dupes`)
 
@@ -54,6 +56,11 @@ and skipped.
    - Videos: file size + duration + dimensions (from metadata).
    - Files whose signature can't be read fall back to file size only and are never
      grouped with signature-bearing files.
+In a dry run the scan additionally treats pass 1's planned photo/video moves as
+if they already sat at their planned destinations (reading size/metadata/dates
+from the still-in-place source files), so the preview matches what a real
+combined run would flag.
+
 3. In each group of 2+ files, the file with the earliest resolved date keeps its name;
    every other member is renamed with `-dupe` before the extension
    (`-dupe-2`, `-dupe-3`, … if that name is taken). Files already carrying a `-dupe`

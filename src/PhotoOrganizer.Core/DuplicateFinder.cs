@@ -7,15 +7,31 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 	private readonly IFileSystem _fileSystem = fileSystem;
 	private readonly IMetadataReader _metadataReader = metadataReader;
 
-	public IReadOnlyList<FileAction> FlagDuplicates(string organizedRoot, bool dryRun, Action<string>? onFile, CancellationToken cancellationToken)
+	/// <summary>
+	/// Flags likely duplicates under the organized tree. <paramref name="plannedMoves"/>
+	/// lets a dry run include files that pass 1 only plans to move: each planned photo or
+	/// video is treated as if it already lived at its planned destination, while its
+	/// size, metadata, and dates are read from the still-in-place source file.
+	/// </summary>
+	public IReadOnlyList<FileAction> FlagDuplicates(
+		string organizedRoot,
+		bool dryRun,
+		IReadOnlyList<FileAction> plannedMoves,
+		Action<string>? onFile,
+		CancellationToken cancellationToken)
 	{
 		var candidates = CollectCandidates(organizedRoot, onFile, cancellationToken);
+		candidates.AddRange(CollectPlannedCandidates(plannedMoves, cancellationToken));
+		var plannedPaths = plannedMoves
+			.Where(m => m.DestinationPath is not null)
+			.Select(m => m.DestinationPath!)
+			.ToHashSet(StringComparer.OrdinalIgnoreCase);
 		var results = new List<FileAction>();
 		var plannedDestinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
 		foreach (var group in candidates.GroupBy(c => c.Signature))
 		{
-			var members = group.OrderBy(c => FileDate(c.Path)).ToList();
+			var members = group.OrderBy(c => FileDate(c.ReadPath)).ToList();
 
 			// The earliest file keeps its name; the rest are flagged.
 			foreach (var candidate in members.Skip(1))
@@ -25,7 +41,7 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 					var desired = UniqueNameGenerator.AppendSuffix(candidate.Path, "-dupe");
 					var destination = UniqueNameGenerator.MakeUnique(
 						desired,
-						p => plannedDestinations.Contains(p) || _fileSystem.FileExists(p));
+						p => plannedDestinations.Contains(p) || plannedPaths.Contains(p) || _fileSystem.FileExists(p));
 
 					plannedDestinations.Add(destination);
 
@@ -73,8 +89,38 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 					continue;
 				}
 
-				candidates.Add(new Candidate(file, category, BuildSignature(file, category)));
+				candidates.Add(new Candidate(file, file, category, BuildSignature(file, category)));
 			}
+		}
+
+		return candidates;
+	}
+
+	private List<Candidate> CollectPlannedCandidates(IReadOnlyList<FileAction> plannedMoves, CancellationToken cancellationToken)
+	{
+		var candidates = new List<Candidate>();
+
+		foreach (var move in plannedMoves)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+
+			if (move.Category == MediaCategory.Unknown
+				|| move.DestinationPath is null
+				|| move.Type is not (FileActionType.Moved or FileActionType.MovedRenamed))
+			{
+				continue;
+			}
+
+			if (DupeSuffixPattern().IsMatch(Path.GetFileNameWithoutExtension(move.DestinationPath)))
+			{
+				continue;
+			}
+
+			candidates.Add(new Candidate(
+				move.DestinationPath,
+				move.SourcePath,
+				move.Category,
+				BuildSignature(move.SourcePath, move.Category)));
 		}
 
 		return candidates;
@@ -116,5 +162,6 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 
 	private sealed record Signature(MediaCategory Category, long Size, int? Width, int? Height, TimeSpan? Duration, bool HasMetadata);
 
-	private sealed record Candidate(string Path, MediaCategory Category, Signature Signature);
+	/// <summary>Path is the file's (possibly planned) location in the organized tree; ReadPath is where its bytes live now.</summary>
+	private sealed record Candidate(string Path, string ReadPath, MediaCategory Category, Signature Signature);
 }

@@ -11,8 +11,23 @@ public sealed class EmptyDirectoryCleaner(IFileSystem fileSystem)
 	/// </summary>
 	public IReadOnlyList<string> RemoveEmptyDirectories(string root, CancellationToken cancellationToken)
 	{
-		var removed = new List<string>();
-		var removedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		return Sweep(root, departingFiles: null, delete: true, cancellationToken);
+	}
+
+	/// <summary>
+	/// Predicts which directories under <paramref name="root"/> would be removed by
+	/// <see cref="RemoveEmptyDirectories"/> once every file in
+	/// <paramref name="departingFiles"/> has been moved away. Deletes nothing.
+	/// </summary>
+	public IReadOnlyList<string> PredictEmptyDirectories(string root, IReadOnlySet<string> departingFiles, CancellationToken cancellationToken)
+	{
+		return Sweep(root, departingFiles, delete: false, cancellationToken);
+	}
+
+	private List<string> Sweep(string root, IReadOnlySet<string>? departingFiles, bool delete, CancellationToken cancellationToken)
+	{
+		var swept = new List<string>();
+		var sweptSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		var directoriesDeepestFirst = _fileSystem.EnumerateDirectories(root, true)
 			.OrderByDescending(d => d.Count(c => c == Path.DirectorySeparatorChar || c == Path.AltDirectorySeparatorChar));
 
@@ -20,21 +35,25 @@ public sealed class EmptyDirectoryCleaner(IFileSystem fileSystem)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 
-			if (_fileSystem.EnumerateFiles(directory, false).Any())
+			if (_fileSystem.EnumerateFiles(directory, false).Any(f => departingFiles is null || !departingFiles.Contains(f)))
 			{
 				continue;
 			}
 
-			if (_fileSystem.EnumerateDirectories(directory, false).Any(d => !removedSet.Contains(d)))
+			if (_fileSystem.EnumerateDirectories(directory, false).Any(d => !sweptSet.Contains(d)))
 			{
 				continue;
 			}
 
 			try
 			{
-				_fileSystem.DeleteDirectory(directory);
-				removed.Add(directory);
-				removedSet.Add(directory);
+				if (delete)
+				{
+					_fileSystem.DeleteDirectory(directory);
+				}
+
+				swept.Add(directory);
+				sweptSet.Add(directory);
 			}
 			catch
 			{
@@ -42,6 +61,6 @@ public sealed class EmptyDirectoryCleaner(IFileSystem fileSystem)
 			}
 		}
 
-		return removed;
+		return swept;
 	}
 }
