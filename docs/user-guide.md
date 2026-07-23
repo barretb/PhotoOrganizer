@@ -30,8 +30,13 @@ Pictures\
 ```
 
 - The date comes from the file's **embedded metadata** (EXIF for photos, movie
-  headers for videos). If a file has no date metadata, the **earlier of its file
-  dates** (created / modified) is used instead.
+  headers for videos). If a file has no date metadata, a **date in the file name**
+  is used next (`IMG_20210510_123456.jpg`, WhatsApp's `IMG-20200101-WA0001.jpg`,
+  `Screenshot 2023-04-11…`, and similar). Only as a last resort is the **earlier
+  of its file dates** (created / modified) used.
+- **Files that belong together stay together.** A RAW+JPEG pair, a Live Photo's
+  HEIC+MOV pair, and sidecar files (`.xmp`, `.aae`, `.thm`, `.lrv`) sharing a
+  photo's name all move to the same folder, keeping any rename suffix in sync.
 - If two files would end up with the same name in the same folder, the later one
   is renamed `name-2.jpg`, `name-3.jpg`, and so on. No file is ever overwritten.
 - Files already inside `Photos\`, `Videos\`, or `Other\` are skipped, so it is
@@ -45,6 +50,10 @@ Pictures\
 | `--dry-run` | Show every planned action without touching anything. Fully simulates the other options too: duplicates are detected as if the planned moves had happened, and folders that would become empty are listed. |
 | `--remove-empty` | After organizing, delete folders left empty by the moves. Only truly empty folders can be removed. In a dry run, prints the folders that would be removed. |
 | `--find-dupes` | Run a second pass that flags likely duplicates (see below). |
+| `--dupe-folder` | With `--find-dupes`: instead of renaming duplicates in place, move them into a `Duplicates\` folder that mirrors their original subpath — easy to review and bulk-delete. |
+| `--exclude PATTERN` | Skip files or folders matching a glob pattern (e.g. `--exclude "*.tmp" --exclude "@eaDir"`). Repeatable; matches folder names too, case-insensitively. |
+| `--min-size BYTES` | Skip files smaller than this size — e.g. `--min-size 10240` ignores thumbnails under 10 KB. |
+| `--log PATH` | Also write everything the run prints (progress, summary, failures) to a file you can review later. |
 | `--reprocess` | Re-evaluate files already inside `Photos\`, `Videos\`, and `Other\` (ignored by default). Files whose correct folder has changed — a fixed date, or a photo that landed in `Other\` — are moved to the right place; files already in the right place are left untouched. The organized folders are always scanned fully, even without `--recurse`. |
 | `--batch-size N` | Organize at most N files in this run, then stop. If more files remain, a yellow notice is printed at exit: run the same command again to continue where it left off. Useful for working through a huge library in controlled chunks. Applies to the organize pass; `--find-dupes` and `--remove-empty` still run afterwards. |
 | `--threads N` | How many files to process at once. Defaults to your processor count, which is right for SSDs. On an older spinning hard drive, try `--threads 1` or `2` if a run seems slow. |
@@ -56,20 +65,29 @@ photoorganizer C:\Users\me\Pictures --find-dupes
 ```
 
 The duplicate pass compares files inside the organized `Photos\` and `Videos\`
-folders:
+folders in three stages: same file size first, then same metadata signature
+(pixel dimensions for photos; duration and dimensions for videos), and finally a
+**content hash check that proves the files are byte-for-byte identical** —
+different files are never flagged, no matter how similar they look.
 
-- **Photos** are considered likely duplicates when they have the same file size
-  and the same pixel dimensions.
-- **Videos** are considered likely duplicates when they have the same file size,
-  duration, and dimensions.
-
-In each group of likely duplicates, the **oldest file keeps its name**; the
-others are renamed with a `-dupe` suffix, e.g. `IMG_1234-dupe.jpg`. Nothing is
-deleted — you review the `-dupe` files yourself and decide what to keep. Files
+In each group of confirmed duplicates, the **oldest file keeps its place**; the
+others are renamed with a `-dupe` suffix (e.g. `IMG_1234-dupe.jpg`), or — with
+`--dupe-folder` — moved into `Duplicates\`, mirroring where they came from.
+Nothing is deleted; you review the flagged files and decide what to keep. Files
 already flagged are left alone on later runs.
 
-> Note: this comparison is a strong hint, not proof. Two different files can
-> coincidentally share a signature, so review before deleting anything.
+## Undoing a run
+
+Every run that changes anything writes a **manifest** to the
+`<source>\.photoorganizer\` folder and prints its path. To reverse that run:
+
+```
+photoorganizer undo "C:\path\to\.photoorganizer\manifest-20260723-142927.csv"
+```
+
+Files move back to where they came from and removed folders are recreated. The
+undo never overwrites: if a file's original spot is occupied or the file has
+moved since, that entry is skipped and reported. `--dry-run` previews an undo.
 
 Combined with `--dry-run`, the duplicate pass previews accurately: files that the
 organize pass *would* move into `Photos\` or `Videos\` are included in the

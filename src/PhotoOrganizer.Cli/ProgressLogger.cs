@@ -10,8 +10,10 @@ namespace PhotoOrganizer.Cli;
 /// every few seconds showing position and the current file, and immediate warnings.
 /// Thread-safe — updates arrive from parallel workers.
 /// </summary>
-public sealed class ProgressLogger
+public sealed class ProgressLogger(RunLog output)
 {
+	private readonly RunLog _output = output;
+
 	private static readonly TimeSpan ProgressLineInterval = TimeSpan.FromSeconds(2);
 
 	private readonly Lock _gate = new();
@@ -30,14 +32,14 @@ public sealed class ProgressLogger
 				_phase = update.Phase;
 				_phaseTimer.Restart();
 				_sinceLastLine.Restart();
-				AnsiConsole.MarkupLine($"[grey]{Timestamp()}[/] {PhaseLabel(update.Phase)}…");
+				_output.Emit($"[grey]{Timestamp()}[/] {PhaseLabel(update.Phase)}…");
 			}
 
 			_processed = update.Processed;
 
 			if (update.Warning is not null)
 			{
-				AnsiConsole.MarkupLine($"[yellow]{Timestamp()} WARNING: {Markup.Escape(update.Warning)}[/]");
+				_output.Emit($"[yellow]{Timestamp()} WARNING: {Markup.Escape(update.Warning)}[/]");
 				return;
 			}
 
@@ -46,7 +48,7 @@ public sealed class ProgressLogger
 				_sinceLastLine.Restart();
 				var total = update.Total is { } t ? $" of {t:N0}" : string.Empty;
 				var current = update.CurrentPath is { } p ? $" — {Markup.Escape(p)}" : string.Empty;
-				AnsiConsole.MarkupLine($"[grey]{Timestamp()}   {update.Processed:N0}{total}{current}[/]");
+				_output.Emit($"[grey]{Timestamp()}   {update.Processed:N0}{total}{current}[/]");
 			}
 		}
 	}
@@ -65,7 +67,7 @@ public sealed class ProgressLogger
 	{
 		if (_phase is { } phase)
 		{
-			AnsiConsole.MarkupLine(
+			_output.Emit(
 				$"[grey]{Timestamp()}[/] {PhaseLabel(phase)} finished — {_processed:N0} item(s) in {_phaseTimer.Elapsed.TotalSeconds:N1}s");
 		}
 	}

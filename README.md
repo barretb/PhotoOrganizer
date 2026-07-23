@@ -8,7 +8,11 @@ Built with [Spectre.Console](https://spectreconsole.net/) and
 ## Usage
 
 ```
-photoorganizer <sourcePath> [-r|--recurse] [--find-dupes] [--dry-run] [--remove-empty] [--reprocess] [--batch-size N] [--threads N]
+photoorganizer <sourcePath> [-r|--recurse] [--find-dupes] [--dupe-folder] [--dry-run]
+               [--remove-empty] [--reprocess] [--batch-size N] [--threads N]
+               [--exclude PATTERN]... [--min-size BYTES] [--log PATH]
+
+photoorganizer undo <manifestPath> [--dry-run]
 ```
 
 See [docs/user-guide.md](docs/user-guide.md) for the full user manual.
@@ -16,15 +20,25 @@ See [docs/user-guide.md](docs/user-guide.md) for the full user manual.
 ## What it does
 
 - **Organize pass** — moves every file in the source folder into:
-  - `Photos\yyyy\MM\` (by EXIF date, falling back to file date)
-  - `Videos\yyyy\MM\` (by QuickTime/MP4/AVI creation date, falling back to file date)
+  - `Photos\yyyy\MM\` (by EXIF date, then a date parsed from the file name, then file date)
+  - `Videos\yyyy\MM\` (by QuickTime/MP4/AVI creation date, with the same fallbacks)
   - `Other\` (flat) for everything that is neither
   - Name collisions get `-2`, `-3`, … suffixes. Nothing is ever overwritten or deleted.
-- **Duplicate pass** (`--find-dupes`) — groups organized files by content signature
-  (size + dimensions for photos; size + duration + dimensions for videos) and renames
-  all but the oldest in each group with a `-dupe` suffix.
+  - Companion files travel together: RAW+JPEG pairs, Live Photo HEIC+MOV pairs, and
+    sidecars (`.xmp`, `.aae`, `.thm`, `.lrv`) follow their primary file — including
+    its collision suffix. The member with the most reliable date leads.
+  - `--exclude` globs and `--min-size` drop unwanted files before they are counted.
+- **Duplicate pass** (`--find-dupes`) — prefilters by size, then by metadata signature
+  (dimensions / duration), then confirms candidates byte-identical with tiered
+  xxHash128 hashing (first 64 KB, then full content). Confirmed duplicates are renamed
+  with a `-dupe` suffix, or moved to a `Duplicates\` folder with `--dupe-folder`.
 - **Cleanup** (`--remove-empty`) — removes directories left empty by the moves,
   using a non-recursive delete that cannot remove a folder containing files.
+- **Manifest + undo** — every mutating run writes a CSV manifest to
+  `<source>\.photoorganizer\`; `photoorganizer undo <manifest>` replays it backwards,
+  restoring files and recreated folders without ever overwriting anything.
+- **Logging** — `--log <path>` mirrors all progress output, the summary, and failures
+  to a file.
 
 ## Performance
 
