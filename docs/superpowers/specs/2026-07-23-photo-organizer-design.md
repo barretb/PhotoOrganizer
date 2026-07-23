@@ -1,0 +1,94 @@
+# PhotoOrganizer — Design Spec (2026-07-23)
+
+## Purpose
+
+A .NET 10 console application (Spectre.Console) that organizes photo and video files
+from a source folder into a `Photos\yyyy\MM\` / `Videos\yyyy\MM\` structure, with an
+optional second pass that flags likely duplicate files.
+
+## CLI
+
+```
+photoorganizer <source-path> [--recurse] [--find-dupes] [--dry-run]
+```
+
+| Argument / option | Meaning |
+|---|---|
+| `<source-path>` | Required. Folder to scan. |
+| `--recurse` / `-r` | Also scan subdirectories of the source. |
+| `--find-dupes` | After organizing, run a second pass over the organized tree flagging likely duplicates. |
+| `--dry-run` | Print every planned move/rename; touch nothing. |
+
+## Pass 1 — Organize
+
+1. Enumerate files in the source (recursively when `--recurse`). Files already under
+   `<source>\Photos\` or `<source>\Videos\` are skipped.
+2. Classify by extension:
+   - **Photos**: jpg, jpeg, png, gif, bmp, tiff, tif, heic, heif, webp, cr2, nef, arw, dng, orf, rw2
+   - **Videos**: mp4, mov, avi, mkv, wmv, m4v, mpg, mpeg, 3gp, webm, mts, m2ts
+   - Anything else is left untouched.
+3. Resolve the file's date:
+   - Metadata first, via the MetadataExtractor package — EXIF `DateTimeOriginal`
+     (falling back to EXIF `DateTime`) for photos; QuickTime/MP4 creation date for videos.
+   - Fallback: the **earlier** of the file's creation time and last-write time.
+4. Move to `<source>\{Photos|Videos}\yyyy\MM\<filename>`.
+   - `MM` is zero-padded numeric (`2023\07`).
+   - If the destination name exists, append `-2`, `-3`, … before the extension until unique.
+
+## Pass 2 — Duplicate flagging (`--find-dupes`)
+
+1. Scan all files under `<source>\Photos\` and `<source>\Videos\`.
+2. Group by content signature:
+   - Photos: file size + pixel dimensions (from metadata).
+   - Videos: file size + duration + dimensions (from metadata).
+   - Files whose signature can't be read fall back to file size only and are never
+     grouped with signature-bearing files.
+3. In each group of 2+ files, the file with the earliest resolved date keeps its name;
+   every other member is renamed with `-dupe` before the extension
+   (`-dupe-2`, `-dupe-3`, … if that name is taken). Files already carrying a `-dupe`
+   suffix are not re-flagged.
+
+## Safety guarantees (hard requirements)
+
+- The application **never deletes** a file.
+- The application **never overwrites** a file: every move/rename first computes a
+  destination name that does not exist; moves use non-overwriting APIs so a race
+  still cannot clobber a file.
+- `--dry-run` performs zero filesystem mutations.
+- Failures on individual files (locked, permission denied, unreadable metadata) are
+  reported and skipped; the run continues.
+
+## Architecture
+
+```
+src/PhotoOrganizer.Cli    — Spectre.Console.Cli command, progress UI, summary table
+src/PhotoOrganizer.Core   — all logic (no Spectre dependency)
+tests/PhotoOrganizer.Core.Tests — xUnit + Shouldly + NSubstitute
+```
+
+Core components:
+
+- `MediaClassifier` — extension → Photo | Video | Unknown.
+- `IMetadataReader` / `MetadataReader` — wraps MetadataExtractor; returns
+  `MediaMetadata` (taken date?, width?, height?, duration?).
+- `IFileSystem` / `PhysicalFileSystem` — thin abstraction (enumerate, exists,
+  move-no-overwrite, timestamps) so logic is unit-testable.
+- `DateResolver` — metadata date, else min(created, modified).
+- `DestinationPlanner` — computes target path + unique-name suffixing.
+- `OrganizeService` — pass 1 orchestration; returns per-file results.
+- `DuplicateFinder` — pass 2 signature grouping + rename planning.
+
+CLI renders progress (Spectre `Progress`) and a final summary table: moved per
+category, collision renames, dupes flagged, skipped/untouched, errors.
+
+## Testing
+
+Unit tests (no real disk except temp-dir integration tests where cheap) for:
+classification, date resolution + fallback ordering, unique-name suffixing,
+organize orchestration (moves, skips, errors), dupe grouping and keep-oldest
+selection, dry-run performing no mutations.
+
+## Out of scope
+
+Copy mode, separate output root, month-name folders, hash-based (content) duplicate
+detection, undo. All noted as possible future work.
