@@ -46,6 +46,11 @@ public sealed class UndoService(IFileSystem fileSystem)
 			return new UndoResult(entry, Success: false, "Manifest entry has no destination");
 		}
 
+		if (!Path.IsPathRooted(entry.Source) || !Path.IsPathRooted(entry.Destination))
+		{
+			return new UndoResult(entry, Success: false, "Manifest paths must be absolute");
+		}
+
 		if (!_fileSystem.FileExists(entry.Destination))
 		{
 			return new UndoResult(entry, Success: false, "File is no longer at the recorded destination");
@@ -67,6 +72,11 @@ public sealed class UndoService(IFileSystem fileSystem)
 
 	private UndoResult UndoRemovedDirectory(ManifestEntry entry, bool dryRun)
 	{
+		if (!Path.IsPathRooted(entry.Source))
+		{
+			return new UndoResult(entry, Success: false, "Manifest paths must be absolute");
+		}
+
 		if (!dryRun)
 		{
 			_fileSystem.CreateDirectory(entry.Source);

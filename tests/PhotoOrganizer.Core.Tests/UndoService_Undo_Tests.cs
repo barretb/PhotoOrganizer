@@ -76,6 +76,30 @@ public class UndoService_Undo_Tests
 		_fileSystem.DidNotReceiveWithAnyArgs().CreateDirectory(default!);
 	}
 
+	[Theory]
+	[InlineData("move", @"relative\a.jpg", @"C:\src\Photos\a.jpg")]
+	[InlineData("move", @"C:\src\a.jpg", @"relative\Photos\a.jpg")]
+	[InlineData("rmdir", @"relative\emptied", null)]
+	public void RejectsEntry_GivenRelativePath(string action, string source, string? destination)
+	{
+		_fileSystem.FileExists(Arg.Any<string>()).Returns(true);
+
+		var results = CreateSut().Undo([new ManifestEntry(action, source, destination)], dryRun: false, null, CancellationToken.None);
+
+		results.Single().Success.ShouldBeFalse();
+		_fileSystem.DidNotReceiveWithAnyArgs().MoveFile(default!, default!);
+		_fileSystem.DidNotReceiveWithAnyArgs().CreateDirectory(default!);
+	}
+
+	[Fact]
+	public void RejectsEntry_GivenUnknownAction()
+	{
+		var results = CreateSut().Undo([new ManifestEntry("shred", @"C:\src\a.jpg", null)], dryRun: false, null, CancellationToken.None);
+
+		results.Single().Success.ShouldBeFalse();
+		_fileSystem.DidNotReceiveWithAnyArgs().MoveFile(default!, default!);
+	}
+
 	[Fact]
 	public void ContinuesAfterFailure_GivenMoveThrows()
 	{
