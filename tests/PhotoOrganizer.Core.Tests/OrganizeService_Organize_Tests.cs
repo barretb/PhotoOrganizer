@@ -330,6 +330,70 @@ public class OrganizeService_Organize_Tests
 	}
 
 	[Fact]
+	public void SidecarFollowsPhoto_GivenSameBaseName()
+	{
+		SetupFiles(false, @"C:\src\a.jpg", @"C:\src\a.xmp");
+		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
+
+		var result = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+
+		result.Actions[1].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.xmp");
+		result.Actions[1].Category.ShouldBe(MediaCategory.Unknown);
+	}
+
+	[Fact]
+	public void LivePhotoVideoFollowsPhoto_GivenSameBaseName()
+	{
+		SetupFiles(false, @"C:\src\a.heic", @"C:\src\a.mov");
+		SetupTakenAt(@"C:\src\a.heic", MediaCategory.Photo, new DateTime(2021, 5, 10));
+		SetupTakenAt(@"C:\src\a.mov", MediaCategory.Video, new DateTime(2021, 5, 11));
+
+		var result = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+
+		result.Actions[0].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.heic");
+		result.Actions[1].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.mov");
+	}
+
+	[Fact]
+	public void RawFollowsJpegDate_GivenOnlyJpegHasMetadata()
+	{
+		SetupFiles(false, @"C:\src\a.cr2", @"C:\src\a.jpg");
+		_reader.Read(@"C:\src\a.cr2", MediaCategory.Photo).Returns(MediaMetadata.Empty);
+		_fileSystem.GetCreationTime(@"C:\src\a.cr2").Returns(new DateTime(2015, 1, 1));
+		_fileSystem.GetLastWriteTime(@"C:\src\a.cr2").Returns(new DateTime(2015, 1, 1));
+		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
+
+		var result = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+
+		result.Actions[0].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.cr2");
+		result.Actions[1].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.jpg");
+	}
+
+	[Fact]
+	public void CompanionRenameFollowsPrimarySuffix_GivenPrimaryCollision()
+	{
+		SetupFiles(false, @"C:\src\a.jpg", @"C:\src\a.xmp");
+		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
+		_fileSystem.FileExists(@"C:\src\Photos\2021\05\a.jpg").Returns(true);
+
+		var result = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+
+		result.Actions[0].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a-2.jpg");
+		result.Actions[1].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a-2.xmp");
+	}
+
+	[Fact]
+	public void NonSidecarUnknownStillGoesToOther_GivenSameBaseNameAsPhoto()
+	{
+		SetupFiles(false, @"C:\src\a.jpg", @"C:\src\a.txt");
+		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
+
+		var result = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+
+		result.Actions[1].DestinationPath.ShouldBe(@"C:\src\Other\a.txt");
+	}
+
+	[Fact]
 	public void ProcessesAllFiles_GivenSingleThreadRequested()
 	{
 		SetupFiles(false, @"C:\src\a.jpg", @"C:\src\b.txt");
