@@ -301,6 +301,35 @@ public class OrganizeService_Organize_Tests
 	}
 
 	[Fact]
+	public void ExcludesMatchingFiles_WithoutConsumingBatchSlots()
+	{
+		SetupFiles(false, @"C:\src\skip.tmp", @"C:\src\a.jpg", @"C:\src\b.jpg");
+		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 1, 1));
+		SetupTakenAt(@"C:\src\b.jpg", MediaCategory.Photo, new DateTime(2021, 1, 1));
+
+		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, BatchSize: 2, ExcludePatterns: ["*.tmp"]);
+		var result = CreateSut().Organize(options, null, CancellationToken.None);
+
+		result.ExcludedCount.ShouldBe(1);
+		result.BatchLimitReached.ShouldBeFalse();
+		result.Actions.Count.ShouldBe(2);
+		_fileSystem.DidNotReceive().MoveFile(@"C:\src\skip.tmp", Arg.Any<string>());
+	}
+
+	[Fact]
+	public void ExcludesSmallFiles_GivenMinFileSize()
+	{
+		SetupFiles(false, @"C:\src\tiny.jpg");
+		_fileSystem.GetFileSize(@"C:\src\tiny.jpg").Returns(100);
+
+		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, MinFileSizeBytes: 1024);
+		var result = CreateSut().Organize(options, null, CancellationToken.None);
+
+		result.ExcludedCount.ShouldBe(1);
+		result.Actions.ShouldBeEmpty();
+	}
+
+	[Fact]
 	public void ProcessesAllFiles_GivenSingleThreadRequested()
 	{
 		SetupFiles(false, @"C:\src\a.jpg", @"C:\src\b.txt");

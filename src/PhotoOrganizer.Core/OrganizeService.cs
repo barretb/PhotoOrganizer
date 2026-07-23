@@ -22,13 +22,22 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 		var parallelOptions = ParallelismDefaults.Build(options.MaxDegreeOfParallelism, cancellationToken);
 
 		// Phase 0 (sequential): find candidate files, stopping at the batch size.
-		// Seeing one file past the limit proves more work remains.
+		// Seeing one file past the limit proves more work remains. Excluded files
+		// are dropped here and never count toward the batch.
+		var excludeFilter = new ExcludeFilter(options.ExcludePatterns ?? [], options.MinFileSizeBytes, _fileSystem);
 		var files = new List<string>();
 		var batchLimitReached = false;
+		var excludedCount = 0;
 
 		foreach (var file in EnumerateCandidateFiles(options, photosRoot, videosRoot, otherRoot))
 		{
 			cancellationToken.ThrowIfCancellationRequested();
+
+			if (excludeFilter.IsExcluded(file, options.SourcePath))
+			{
+				excludedCount++;
+				continue;
+			}
 
 			if (options.BatchSize is { } limit && files.Count >= limit)
 			{
@@ -130,7 +139,7 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 				ProgressPhase.MovingFiles, Interlocked.Increment(ref movesProcessed), moves.Count, move.SourcePath));
 		});
 
-		return new OrganizeResult(results, batchLimitReached);
+		return new OrganizeResult(results, batchLimitReached, excludedCount);
 	}
 
 	/// <summary>
