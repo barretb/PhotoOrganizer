@@ -14,53 +14,127 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 		var photosRoot = Path.Combine(options.SourcePath, PhotosFolderName);
 		var videosRoot = Path.Combine(options.SourcePath, VideosFolderName);
 		var otherRoot = Path.Combine(options.SourcePath, OtherFolderName);
-		var results = new List<FileAction>();
-		var plannedDestinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-		foreach (var file in _fileSystem.EnumerateFiles(options.SourcePath, options.Recurse))
-		{
-			cancellationToken.ThrowIfCancellationRequested();
-			onFile?.Invoke(file);
+		var files = EnumerateCandidateFiles(options, photosRoot, videosRoot, otherRoot).ToList();
+		var parallelOptions = ParallelismDefaults.Build(options.MaxDegreeOfParallelism, cancellationToken);
 
-			var category = MediaClassifier.Classify(file);
+		// Phase 1 (parallel): classify and resolve dates — the metadata reads dominate runtime.
+		// Results land in an index-addressed array so ordering stays deterministic.
+		var plans = new Plan[files.Count];
 
-			if (IsUnder(file, photosRoot) || IsUnder(file, videosRoot) || IsUnder(file, otherRoot))
+		Parallel.ForEach(
+			files.Select((path, index) => (path, index)),
+			parallelOptions,
+			item =>
 			{
-				results.Add(new FileAction(file, null, FileActionType.Skipped, category));
+				onFile?.Invoke(item.path);
+				plans[item.index] = BuildPlan(item.path, photosRoot, videosRoot, otherRoot);
+			});
+
+		// Phase 2 (sequential): assign collision-free destinations in enumeration order.
+		var results = new FileAction[files.Count];
+		var plannedDestinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		var moves = new List<(int Index, string SourcePath, string DestinationPath)>();
+
+		for (var i = 0; i < plans.Length; i++)
+		{
+			var plan = plans[i];
+
+			if (plan.EarlyResult is { } early)
+			{
+				results[i] = early;
 				continue;
 			}
 
-			try
+			var destination = UniqueNameGenerator.MakeUnique(
+				plan.DesiredPath!,
+				p => plannedDestinations.Contains(p) || _fileSystem.FileExists(p));
+
+			plannedDestinations.Add(destination);
+
+			var type = string.Equals(destination, plan.DesiredPath, StringComparison.OrdinalIgnoreCase)
+				? FileActionType.Moved
+				: FileActionType.MovedRenamed;
+
+			results[i] = new FileAction(plan.SourcePath, destination, type, plan.Category);
+
+			if (!options.DryRun)
 			{
-				var desired = category == MediaCategory.Unknown
-					? Path.Combine(otherRoot, Path.GetFileName(file))
-					: BuildDatedPath(file, category, category == MediaCategory.Photo ? photosRoot : videosRoot);
-
-				var destination = UniqueNameGenerator.MakeUnique(
-					desired,
-					p => plannedDestinations.Contains(p) || _fileSystem.FileExists(p));
-
-				plannedDestinations.Add(destination);
-
-				if (!options.DryRun)
-				{
-					_fileSystem.CreateDirectory(Path.GetDirectoryName(destination)!);
-					_fileSystem.MoveFile(file, destination);
-				}
-
-				var type = string.Equals(destination, desired, StringComparison.OrdinalIgnoreCase)
-					? FileActionType.Moved
-					: FileActionType.MovedRenamed;
-
-				results.Add(new FileAction(file, destination, type, category));
-			}
-			catch (Exception ex)
-			{
-				results.Add(new FileAction(file, null, FileActionType.Failed, category, ex.Message));
+				moves.Add((i, plan.SourcePath, destination));
 			}
 		}
 
+		// Phase 3 (parallel): perform the moves — every destination is already unique,
+		// so no two moves can target the same path.
+		Parallel.ForEach(moves, parallelOptions, move =>
+		{
+			try
+			{
+				_fileSystem.CreateDirectory(Path.GetDirectoryName(move.DestinationPath)!);
+				_fileSystem.MoveFile(move.SourcePath, move.DestinationPath);
+			}
+			catch (Exception ex)
+			{
+				results[move.Index] = new FileAction(
+					move.SourcePath, null, FileActionType.Failed, results[move.Index].Category, ex.Message);
+			}
+		});
+
 		return results;
+	}
+
+	/// <summary>
+	/// Enumerates candidate files without descending into the Photos/Videos/Other
+	/// output trees, so re-runs over an already-organized library stay fast.
+	/// </summary>
+	private IEnumerable<string> EnumerateCandidateFiles(OrganizeOptions options, string photosRoot, string videosRoot, string otherRoot)
+	{
+		foreach (var file in _fileSystem.EnumerateFiles(options.SourcePath, false))
+		{
+			yield return file;
+		}
+
+		if (!options.Recurse)
+		{
+			yield break;
+		}
+
+		foreach (var directory in _fileSystem.EnumerateDirectories(options.SourcePath, false))
+		{
+			if (PathsEqual(directory, photosRoot) || PathsEqual(directory, videosRoot) || PathsEqual(directory, otherRoot))
+			{
+				continue;
+			}
+
+			foreach (var file in _fileSystem.EnumerateFiles(directory, true))
+			{
+				yield return file;
+			}
+		}
+	}
+
+	private Plan BuildPlan(string file, string photosRoot, string videosRoot, string otherRoot)
+	{
+		var category = MediaClassifier.Classify(file);
+
+		// Safety net: nothing already organized is ever touched, even if enumeration yields it.
+		if (IsUnder(file, photosRoot) || IsUnder(file, videosRoot) || IsUnder(file, otherRoot))
+		{
+			return new Plan(file, category, null, new FileAction(file, null, FileActionType.Skipped, category));
+		}
+
+		try
+		{
+			var desired = category == MediaCategory.Unknown
+				? Path.Combine(otherRoot, Path.GetFileName(file))
+				: BuildDatedPath(file, category, category == MediaCategory.Photo ? photosRoot : videosRoot);
+
+			return new Plan(file, category, desired, null);
+		}
+		catch (Exception ex)
+		{
+			return new Plan(file, category, null, new FileAction(file, null, FileActionType.Failed, category, ex.Message));
+		}
 	}
 
 	private string BuildDatedPath(string file, MediaCategory category, string categoryRoot)
@@ -74,9 +148,16 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 			Path.GetFileName(file));
 	}
 
+	private static bool PathsEqual(string left, string right)
+	{
+		return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+	}
+
 	private static bool IsUnder(string path, string root)
 	{
 		return path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
 			|| path.StartsWith(root + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 	}
+
+	private sealed record Plan(string SourcePath, MediaCategory Category, string? DesiredPath, FileAction? EarlyResult);
 }

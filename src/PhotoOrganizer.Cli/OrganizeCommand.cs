@@ -29,8 +29,17 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		[Description("After organizing, remove directories left empty by the moves.")]
 		public bool RemoveEmpty { get; init; }
 
+		[CommandOption("--threads <COUNT>")]
+		[Description("Maximum number of parallel workers. Defaults to the processor count; use 1-2 for spinning hard drives.")]
+		public int? Threads { get; init; }
+
 		public override ValidationResult Validate()
 		{
+			if (Threads is < 1)
+			{
+				return ValidationResult.Error("--threads must be at least 1.");
+			}
+
 			return System.IO.Directory.Exists(SourcePath)
 				? ValidationResult.Success()
 				: ValidationResult.Error($"Source folder not found: {SourcePath}");
@@ -78,14 +87,25 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		Settings settings, string source, IFileSystem fileSystem, IMetadataReader reader, CancellationToken cancellationToken)
 	{
 		var service = new OrganizeService(fileSystem, reader);
-		var options = new OrganizeOptions(source, settings.Recurse, settings.DryRun);
+		var options = new OrganizeOptions(source, settings.Recurse, settings.DryRun, settings.Threads);
 		IReadOnlyList<FileAction> results = [];
 
 		AnsiConsole.Status().Start("Organizing…", ctx =>
 		{
+			var gate = new object();
+			var processed = 0;
+
 			results = service.Organize(
 				options,
-				file => ctx.Status($"Organizing: {Markup.Escape(Path.GetFileName(file))}"),
+				file =>
+				{
+					// The callback fires from parallel workers; Status is not thread-safe.
+					lock (gate)
+					{
+						processed++;
+						ctx.Status($"Organizing ({processed}): {Markup.Escape(Path.GetFileName(file))}");
+					}
+				},
 				cancellationToken);
 		});
 
@@ -144,6 +164,7 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 				source,
 				settings.DryRun,
 				settings.DryRun ? organizeResults : [],
+				settings.Threads,
 				file => ctx.Status($"Scanning for duplicates: {Markup.Escape(Path.GetFileName(file))}"),
 				cancellationToken);
 		});

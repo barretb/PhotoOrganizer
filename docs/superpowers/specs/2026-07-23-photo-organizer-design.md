@@ -77,6 +77,17 @@ combined run would flag.
 - Failures on individual files (locked, permission denied, unreadable metadata) are
   reported and skipped; the run continues.
 
+## Performance (added 2026-07-23)
+
+- Pass 1 runs in three phases: parallel classify/metadata-read, sequential
+  collision-free destination planning (deterministic, enumeration order), then
+  parallel move execution. `--threads` bounds the parallelism (default:
+  processor count).
+- Enumeration never descends into the `Photos`/`Videos`/`Other` output trees;
+  a safety-net check still skips any output-tree file that reaches planning.
+- The duplicate pass groups by (category, file size) first and reads metadata
+  only within groups of 2+; size-unique files are never opened.
+
 ## Architecture
 
 ```

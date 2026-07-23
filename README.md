@@ -8,7 +8,7 @@ Built with [Spectre.Console](https://spectreconsole.net/) and
 ## Usage
 
 ```
-photoorganizer <sourcePath> [-r|--recurse] [--find-dupes] [--dry-run] [--remove-empty]
+photoorganizer <sourcePath> [-r|--recurse] [--find-dupes] [--dry-run] [--remove-empty] [--threads N]
 ```
 
 See [docs/user-guide.md](docs/user-guide.md) for the full user manual.
@@ -25,6 +25,16 @@ See [docs/user-guide.md](docs/user-guide.md) for the full user manual.
   all but the oldest in each group with a `-dupe` suffix.
 - **Cleanup** (`--remove-empty`) — removes directories left empty by the moves,
   using a non-recursive delete that cannot remove a folder containing files.
+
+## Performance
+
+- Metadata reads (the dominant cost) run in parallel; collision naming stays
+  sequential and deterministic, then the moves run in parallel again. Control the
+  worker count with `--threads` (default: processor count).
+- The duplicate pass groups by file size first and reads metadata only for files
+  whose category and size collide with another file's.
+- The organize pass never descends into the `Photos\`/`Videos\`/`Other\` output
+  trees, so re-runs over an already-organized library are near-instant.
 
 ## Project structure
 
