@@ -46,6 +46,7 @@ Pictures\
 | `--remove-empty` | After organizing, delete folders left empty by the moves. Only truly empty folders can be removed. In a dry run, prints the folders that would be removed. |
 | `--find-dupes` | Run a second pass that flags likely duplicates (see below). |
 | `--reprocess` | Re-evaluate files already inside `Photos\`, `Videos\`, and `Other\` (ignored by default). Files whose correct folder has changed — a fixed date, or a photo that landed in `Other\` — are moved to the right place; files already in the right place are left untouched. The organized folders are always scanned fully, even without `--recurse`. |
+| `--batch-size N` | Organize at most N files in this run, then stop. If more files remain, a yellow notice is printed at exit: run the same command again to continue where it left off. Useful for working through a huge library in controlled chunks. Applies to the organize pass; `--find-dupes` and `--remove-empty` still run afterwards. |
 | `--threads N` | How many files to process at once. Defaults to your processor count, which is right for SSDs. On an older spinning hard drive, try `--threads 1` or `2` if a run seems slow. |
 
 ## Finding duplicates

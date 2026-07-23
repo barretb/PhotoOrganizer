@@ -13,7 +13,7 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 	private readonly IFileSystem _fileSystem = fileSystem;
 	private readonly DateResolver _dateResolver = new(metadataReader, fileSystem);
 
-	public IReadOnlyList<FileAction> Organize(OrganizeOptions options, Action<ProgressUpdate>? onProgress, CancellationToken cancellationToken)
+	public OrganizeResult Organize(OrganizeOptions options, Action<ProgressUpdate>? onProgress, CancellationToken cancellationToken)
 	{
 		var photosRoot = Path.Combine(options.SourcePath, PhotosFolderName);
 		var videosRoot = Path.Combine(options.SourcePath, VideosFolderName);
@@ -21,12 +21,21 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 		var slowThreshold = options.SlowFileThreshold ?? DefaultSlowFileThreshold;
 		var parallelOptions = ParallelismDefaults.Build(options.MaxDegreeOfParallelism, cancellationToken);
 
-		// Phase 0 (sequential): find candidate files.
+		// Phase 0 (sequential): find candidate files, stopping at the batch size.
+		// Seeing one file past the limit proves more work remains.
 		var files = new List<string>();
+		var batchLimitReached = false;
 
 		foreach (var file in EnumerateCandidateFiles(options, photosRoot, videosRoot, otherRoot))
 		{
 			cancellationToken.ThrowIfCancellationRequested();
+
+			if (options.BatchSize is { } limit && files.Count >= limit)
+			{
+				batchLimitReached = true;
+				break;
+			}
+
 			files.Add(file);
 			onProgress?.Invoke(new ProgressUpdate(ProgressPhase.Enumerating, files.Count, null, file));
 		}
@@ -121,7 +130,7 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 				ProgressPhase.MovingFiles, Interlocked.Increment(ref movesProcessed), moves.Count, move.SourcePath));
 		});
 
-		return results;
+		return new OrganizeResult(results, batchLimitReached);
 	}
 
 	/// <summary>
