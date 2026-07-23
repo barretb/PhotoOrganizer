@@ -23,6 +23,11 @@ public sealed class DateResolver(IMetadataReader metadataReader, IFileSystem fil
 			return date;
 		}
 
+		if (FilenameDateParser.TryParse(Path.GetFileNameWithoutExtension(path)) is { } filenameDate)
+		{
+			return filenameDate;
+		}
+
 		var creation = _fileSystem.GetCreationTime(path);
 		var lastWrite = _fileSystem.GetLastWriteTime(path);
 
