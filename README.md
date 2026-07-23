@@ -82,3 +82,21 @@ dotnet run --project src/PhotoOrganizer.Cli -- <sourcePath> --recurse --dry-run
 Package versions are managed centrally in `Directory.Packages.props`.
 Warnings are treated as errors. Design notes live in
 [docs/superpowers/specs](docs/superpowers/specs/2026-07-23-photo-organizer-design.md).
+
+## Security and safety notes
+
+- Junction and symlink **directories are never followed** during enumeration, so a
+  link inside the source cannot pull outside files into the run. Reparse-point
+  *files* (OneDrive/Dropbox placeholders) are still processed. Inaccessible
+  folders are skipped rather than aborting the run.
+- Every console/log output path is markup-escaped; error output carries exception
+  messages only, never stack traces.
+- `undo` refuses manifest entries with relative paths, never overwrites, and never
+  deletes. Manifests are plain CSV data files — don't open them in Excel and
+  re-save, and treat a hand-edited manifest as untrusted.
+- The app runs with the invoking user's privileges, makes no network calls, and
+  its only deletion API is the non-recursive empty-directory delete.
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).

@@ -33,9 +33,16 @@ public sealed class ExcludeFilter(IReadOnlyList<string> patterns, long? minFileS
 			}
 		}
 
-		if (_minFileSize is { } minSize && _fileSystem.GetFileSize(path) < minSize)
+		if (_minFileSize is { } minSize)
 		{
-			return true;
+			try
+			{
+				return _fileSystem.GetFileSize(path) < minSize;
+			}
+			catch
+			{
+				// Unreadable size: include the file and let per-file handling report it.
+			}
 		}
 
 		return false;

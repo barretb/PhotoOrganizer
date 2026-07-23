@@ -115,6 +115,16 @@ On very large libraries, expect `Planning destinations` and `Collecting file
 sizes` to take a while on network drives — they check the destination folder
 for every file. The log now makes that visible instead of silent.
 
+## Good to know
+
+- **Folder shortcuts are not followed.** Junctions and symbolic links inside the
+  source are ignored, so the tool can never wander outside the folder you gave it.
+  Cloud placeholder files (OneDrive, Dropbox) are still organized normally.
+- **Folders it can't read are skipped**, not fatal — the run continues and the
+  summary reports any per-file failures.
+- Deleted empty folders do **not** go to the Recycle Bin, but only truly empty
+  folders can ever be removed, and `undo` recreates them.
+
 ## Stopping a run
 
 Press `Ctrl+C` once to cancel gracefully — files already moved stay where they

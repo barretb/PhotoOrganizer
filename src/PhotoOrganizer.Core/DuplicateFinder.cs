@@ -206,7 +206,12 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 					continue;
 				}
 
-				entries.Add(new Entry(file, file, category, _fileSystem.GetFileSize(file)));
+				if (!TryGetSize(file, entries.Count, onProgress, out var size))
+				{
+					continue;
+				}
+
+				entries.Add(new Entry(file, file, category, size));
 				onProgress?.Invoke(new ProgressUpdate(ProgressPhase.CollectingFileSizes, entries.Count, null, file));
 			}
 		}
@@ -227,11 +232,33 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 				continue;
 			}
 
-			entries.Add(new Entry(move.DestinationPath, move.SourcePath, move.Category, _fileSystem.GetFileSize(move.SourcePath)));
+			if (!TryGetSize(move.SourcePath, entries.Count, onProgress, out var size))
+			{
+				continue;
+			}
+
+			entries.Add(new Entry(move.DestinationPath, move.SourcePath, move.Category, size));
 			onProgress?.Invoke(new ProgressUpdate(ProgressPhase.CollectingFileSizes, entries.Count, null, move.SourcePath));
 		}
 
 		return entries;
+	}
+
+	private bool TryGetSize(string path, int processed, Action<ProgressUpdate>? onProgress, out long size)
+	{
+		try
+		{
+			size = _fileSystem.GetFileSize(path);
+			return true;
+		}
+		catch (Exception ex)
+		{
+			size = 0;
+			onProgress?.Invoke(new ProgressUpdate(
+				ProgressPhase.CollectingFileSizes, processed, null, path,
+				$"Could not read size of {path}: {ex.Message}"));
+			return false;
+		}
 	}
 
 	private Signature BuildSignature(string readPath, MediaCategory category, long size)

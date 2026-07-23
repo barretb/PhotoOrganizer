@@ -98,8 +98,16 @@ folder, and the active `--log` file are excluded from organizing.
   destination name that does not exist; moves use non-overwriting APIs so a race
   still cannot clobber a file.
 - `--dry-run` performs zero filesystem mutations.
-- Failures on individual files (locked, permission denied, unreadable metadata) are
-  reported and skipped; the run continues.
+- Failures on individual files (locked, permission denied, unreadable metadata,
+  unreadable size) are reported and skipped; the run continues. Inaccessible
+  directories are skipped during enumeration.
+- Reparse-point directories (junctions/symlinks) are never yielded or entered, so
+  enumeration cannot escape the source tree; reparse-point files (cloud
+  placeholders) are still processed.
+- Undo rejects manifest entries with relative paths.
+- All user-controlled strings in console output are markup-escaped; errors expose
+  exception messages only. Accepted risk: manifest CSVs are data files — a
+  filename starting with '=' could render as a formula if opened in Excel.
 
 ## Performance (added 2026-07-23)
 

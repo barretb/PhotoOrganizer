@@ -2,14 +2,61 @@ namespace PhotoOrganizer.Core;
 
 public sealed class PhysicalFileSystem : IFileSystem
 {
+	// Include hidden/system files and cloud placeholders (which carry the reparse
+	// attribute); skip nothing at the entry level and tolerate inaccessible folders.
+	private static readonly EnumerationOptions Flat = new()
+	{
+		IgnoreInaccessible = true,
+		AttributesToSkip = FileAttributes.None,
+	};
+
 	public IEnumerable<string> EnumerateFiles(string root, bool recurse)
 	{
-		return Directory.EnumerateFiles(root, "*", recurse ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly);
+		foreach (var file in Directory.EnumerateFiles(root, "*", Flat))
+		{
+			yield return file;
+		}
+
+		if (!recurse)
+		{
+			yield break;
+		}
+
+		foreach (var directory in EnumerateDirectories(root, true))
+		{
+			foreach (var file in Directory.EnumerateFiles(directory, "*", Flat))
+			{
+				yield return file;
+			}
+		}
 	}
 
 	public IEnumerable<string> EnumerateDirectories(string root, bool recurse)
 	{
-		return Directory.EnumerateDirectories(root, "*", recurse ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly);
+		// Reparse-point directories (junctions, symlinks) are never yielded or
+		// descended into: following one could carry the run outside the source tree.
+		var pending = new Queue<string>();
+		pending.Enqueue(root);
+
+		while (pending.Count > 0)
+		{
+			var current = pending.Dequeue();
+
+			foreach (var directory in Directory.EnumerateDirectories(current, "*", Flat))
+			{
+				if (IsReparsePoint(directory))
+				{
+					continue;
+				}
+
+				yield return directory;
+
+				if (recurse)
+				{
+					pending.Enqueue(directory);
+				}
+			}
+		}
 	}
 
 	public bool FileExists(string path)
@@ -68,5 +115,18 @@ public sealed class PhysicalFileSystem : IFileSystem
 		}
 
 		return Convert.ToHexString(hash.GetCurrentHash());
+	}
+
+	private static bool IsReparsePoint(string directory)
+	{
+		try
+		{
+			return (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0;
+		}
+		catch
+		{
+			// If attributes cannot be read, err on the side of not entering it.
+			return true;
+		}
 	}
 }

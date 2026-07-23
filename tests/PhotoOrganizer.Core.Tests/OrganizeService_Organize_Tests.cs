@@ -394,6 +394,42 @@ public class OrganizeService_Organize_Tests
 	}
 
 	[Fact]
+	public void DoesNotEnumerateDuplicatesOrStateFolders_GivenRecurse()
+	{
+		_fileSystem.EnumerateFiles(Source, false).Returns([]);
+		_fileSystem.EnumerateDirectories(Source, false).Returns([@"C:\src\Duplicates", @"C:\src\.photoorganizer"]);
+
+		CreateSut().Organize(new OrganizeOptions(Source, Recurse: true, DryRun: false), null, CancellationToken.None);
+
+		_fileSystem.DidNotReceive().EnumerateFiles(@"C:\src\Duplicates", true);
+		_fileSystem.DidNotReceive().EnumerateFiles(@"C:\src\.photoorganizer", true);
+	}
+
+	[Fact]
+	public void Throws_GivenAlreadyCancelledToken()
+	{
+		SetupFiles(false, @"C:\src\a.jpg");
+		using var cancellation = new CancellationTokenSource();
+		cancellation.Cancel();
+
+		Should.Throw<OperationCanceledException>(() =>
+			CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, cancellation.Token));
+	}
+
+	[Fact]
+	public void ProcessesCompanionsIndependently_GivenPrimaryFails()
+	{
+		SetupFiles(false, @"C:\src\a.jpg", @"C:\src\a.xmp");
+		_reader.Read(@"C:\src\a.jpg", MediaCategory.Photo).Returns(MediaMetadata.Empty);
+		_fileSystem.GetCreationTime(@"C:\src\a.jpg").Returns(_ => throw new IOException("unreadable"));
+
+		var result = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+
+		result.Actions[0].Type.ShouldBe(FileActionType.Failed);
+		result.Actions[1].DestinationPath.ShouldBe(@"C:\src\Other\a.xmp");
+	}
+
+	[Fact]
 	public void ProcessesAllFiles_GivenSingleThreadRequested()
 	{
 		SetupFiles(false, @"C:\src\a.jpg", @"C:\src\b.txt");

@@ -266,6 +266,36 @@ public class DuplicateFinder_Tests
 	}
 
 	[Fact]
+	public void DoesNotGroupVideoMissingDuration_WithReadableVideo()
+	{
+		var a = @"C:\src\Videos\2020\01\a.mp4";
+		var b = @"C:\src\Videos\2020\01\b.mp4";
+		_fileSystem.EnumerateFiles(VideosRoot, true).Returns([a, b]);
+		SetupVideo(a, 5000, 1920, 1080, TimeSpan.FromSeconds(10), new DateTime(2020, 1, 1));
+		SetupVideo(b, 5000, 1920, 1080, null, new DateTime(2020, 1, 2));
+
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, null, CancellationToken.None);
+
+		results.ShouldBeEmpty();
+	}
+
+	[Fact]
+	public void SkipsFileAndContinues_GivenSizeUnreadable()
+	{
+		var a = @"C:\src\Photos\2020\01\a.jpg";
+		var b = @"C:\src\Photos\2020\01\b.jpg";
+		var c = @"C:\src\Photos\2020\01\c.jpg";
+		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([a, b, c]);
+		SetupPhoto(b, 1000, 640, 480, new DateTime(2020, 1, 1));
+		SetupPhoto(c, 1000, 640, 480, new DateTime(2020, 1, 2));
+		_fileSystem.GetFileSize(a).Returns(_ => throw new IOException("gone"));
+
+		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, null, CancellationToken.None);
+
+		results.Single().SourcePath.ShouldBe(c);
+	}
+
+	[Fact]
 	public void MovesDuplicateToMirroredDuplicatesPath_GivenDuplicatesRoot()
 	{
 		var a = @"C:\src\Photos\2020\01\a.jpg";
