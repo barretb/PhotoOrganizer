@@ -37,6 +37,14 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		[Description("Maximum number of parallel workers. Defaults to the processor count; use 1-2 for spinning hard drives.")]
 		public int? Threads { get; init; }
 
+		[CommandOption("--exclude <PATTERN>")]
+		[Description("Glob pattern to skip; matched against file names and folder names (e.g. \"*.tmp\", \"@eaDir\"). Repeatable.")]
+		public string[]? Exclude { get; init; }
+
+		[CommandOption("--min-size <BYTES>")]
+		[Description("Skip files smaller than this many bytes (e.g. 10240 to ignore thumbnails).")]
+		public long? MinSize { get; init; }
+
 		[CommandOption("--batch-size <COUNT>")]
 		[Description("Process at most this many files, then stop. A notice is printed if more files remain.")]
 		public int? BatchSize { get; init; }
@@ -51,6 +59,11 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 			if (BatchSize is < 1)
 			{
 				return ValidationResult.Error("--batch-size must be at least 1.");
+			}
+
+			if (MinSize is < 0)
+			{
+				return ValidationResult.Error("--min-size cannot be negative.");
 			}
 
 			return System.IO.Directory.Exists(SourcePath)
@@ -94,7 +107,7 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 			logger.Finish();
 
 			RenderPlannedActions(settings, organizeResults, dupeResults, removedDirectories);
-			RenderSummary(organizeResults, dupeResults, removedDirectories);
+			RenderSummary(organizeResults, dupeResults, removedDirectories, organizeOutcome.ExcludedCount);
 			RenderFailures(organizeResults.Concat(dupeResults));
 
 			if (organizeOutcome.BatchLimitReached)
@@ -121,7 +134,8 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		var service = new OrganizeService(fileSystem, reader);
 		var options = new OrganizeOptions(
 			source, settings.Recurse, settings.DryRun, settings.Threads,
-			ReprocessOrganized: settings.Reprocess, BatchSize: settings.BatchSize);
+			ReprocessOrganized: settings.Reprocess, BatchSize: settings.BatchSize,
+			ExcludePatterns: settings.Exclude, MinFileSizeBytes: settings.MinSize);
 
 		return service.Organize(options, logger.Report, cancellationToken);
 	}
@@ -195,7 +209,8 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 	}
 
 	private static void RenderSummary(
-		IReadOnlyList<FileAction> organizeResults, IReadOnlyList<FileAction> dupeResults, IReadOnlyList<string> removedDirectories)
+		IReadOnlyList<FileAction> organizeResults, IReadOnlyList<FileAction> dupeResults,
+		IReadOnlyList<string> removedDirectories, int excludedCount)
 	{
 		var moved = organizeResults
 			.Where(r => r.Type is FileActionType.Moved or FileActionType.MovedRenamed)
@@ -210,6 +225,7 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		table.AddRow("Other files moved", moved.Count(r => r.Category == MediaCategory.Unknown).ToString());
 		table.AddRow("Renamed (name collision)", organizeResults.Count(r => r.Type == FileActionType.MovedRenamed).ToString());
 		table.AddRow("Skipped (already organized)", organizeResults.Count(r => r.Type == FileActionType.Skipped).ToString());
+		table.AddRow("Excluded by filters", excludedCount.ToString());
 		table.AddRow("Duplicates flagged", dupeResults.Count(r => r.Type == FileActionType.MovedRenamed).ToString());
 		table.AddRow("Empty directories removed", removedDirectories.Count.ToString());
 		table.AddRow("Failures", organizeResults.Concat(dupeResults).Count(r => r.Type == FileActionType.Failed).ToString());

@@ -12,4 +12,6 @@ public sealed record OrganizeOptions(
 	int? MaxDegreeOfParallelism = null,
 	TimeSpan? SlowFileThreshold = null,
 	bool ReprocessOrganized = false,
-	int? BatchSize = null);
+	int? BatchSize = null,
+	IReadOnlyList<string>? ExcludePatterns = null,
+	long? MinFileSizeBytes = null);
