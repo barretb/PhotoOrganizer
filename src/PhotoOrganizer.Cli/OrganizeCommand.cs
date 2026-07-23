@@ -37,11 +37,20 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		[Description("Maximum number of parallel workers. Defaults to the processor count; use 1-2 for spinning hard drives.")]
 		public int? Threads { get; init; }
 
+		[CommandOption("--batch-size <COUNT>")]
+		[Description("Process at most this many files, then stop. A notice is printed if more files remain.")]
+		public int? BatchSize { get; init; }
+
 		public override ValidationResult Validate()
 		{
 			if (Threads is < 1)
 			{
 				return ValidationResult.Error("--threads must be at least 1.");
+			}
+
+			if (BatchSize is < 1)
+			{
+				return ValidationResult.Error("--batch-size must be at least 1.");
 			}
 
 			return System.IO.Directory.Exists(SourcePath)
@@ -78,7 +87,8 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 
 		try
 		{
-			var organizeResults = RunOrganizePass(settings, source, fileSystem, reader, logger, cancellation.Token);
+			var organizeOutcome = RunOrganizePass(settings, source, fileSystem, reader, logger, cancellation.Token);
+			var organizeResults = organizeOutcome.Actions;
 			var removedDirectories = RunCleanupPass(settings, source, fileSystem, organizeResults, logger, cancellation.Token);
 			var dupeResults = RunDuplicatePass(settings, source, fileSystem, reader, organizeResults, logger, cancellation.Token);
 			logger.Finish();
@@ -86,6 +96,13 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 			RenderPlannedActions(settings, organizeResults, dupeResults, removedDirectories);
 			RenderSummary(organizeResults, dupeResults, removedDirectories);
 			RenderFailures(organizeResults.Concat(dupeResults));
+
+			if (organizeOutcome.BatchLimitReached)
+			{
+				AnsiConsole.MarkupLine(
+					$"[yellow]Batch size of {settings.BatchSize:N0} reached — there may be more files to process. " +
+					"Run the command again to continue.[/]");
+			}
 		}
 		catch (OperationCanceledException)
 		{
@@ -97,13 +114,14 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		return 0;
 	}
 
-	private static IReadOnlyList<FileAction> RunOrganizePass(
+	private static OrganizeResult RunOrganizePass(
 		Settings settings, string source, IFileSystem fileSystem, IMetadataReader reader,
 		ProgressLogger logger, CancellationToken cancellationToken)
 	{
 		var service = new OrganizeService(fileSystem, reader);
 		var options = new OrganizeOptions(
-			source, settings.Recurse, settings.DryRun, settings.Threads, ReprocessOrganized: settings.Reprocess);
+			source, settings.Recurse, settings.DryRun, settings.Threads,
+			ReprocessOrganized: settings.Reprocess, BatchSize: settings.BatchSize);
 
 		return service.Organize(options, logger.Report, cancellationToken);
 	}

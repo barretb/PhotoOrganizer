@@ -11,4 +11,5 @@ public sealed record OrganizeOptions(
 	bool DryRun,
 	int? MaxDegreeOfParallelism = null,
 	TimeSpan? SlowFileThreshold = null,
-	bool ReprocessOrganized = false);
+	bool ReprocessOrganized = false,
+	int? BatchSize = null);
