@@ -22,6 +22,8 @@ public sealed class ProgressLogger(RunLog output)
 	private ProgressPhase? _phase;
 	private int _processed;
 
+	public int Failures { get; private set; }
+
 	public void Report(ProgressUpdate update)
 	{
 		lock (_gate)
@@ -30,12 +32,17 @@ public sealed class ProgressLogger(RunLog output)
 			{
 				FinishCurrentPhase();
 				_phase = update.Phase;
+				_processed = 0;
 				_phaseTimer.Restart();
 				_sinceLastLine.Restart();
 				_output.Emit($"[grey]{Timestamp()}[/] {PhaseLabel(update.Phase)}…");
 			}
 
-			_processed = update.Processed;
+			_processed = Math.Max(_processed, update.Processed);
+			if (update.Failed)
+			{
+				Failures++;
+			}
 
 			if (update.Warning is not null)
 			{

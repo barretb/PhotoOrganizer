@@ -14,6 +14,8 @@ public sealed class UndoService(IFileSystem fileSystem)
 	{
 		var results = new List<UndoResult>();
 		var processed = 0;
+		var blocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		var preview = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
 
 		foreach (var entry in entries.Reverse())
 		{
@@ -25,7 +27,7 @@ public sealed class UndoService(IFileSystem fileSystem)
 			{
 				results.Add(entry.Action switch
 				{
-					Manifest.MoveAction or Manifest.DupeAction => UndoMove(entry, dryRun),
+					Manifest.MoveAction or Manifest.DupeAction => UndoMove(entry, dryRun, blocked, preview),
 					Manifest.RemoveDirectoryAction => UndoRemovedDirectory(entry, dryRun),
 					_ => new UndoResult(entry, Success: false, $"Unknown action '{entry.Action}'"),
 				});
@@ -34,34 +36,54 @@ public sealed class UndoService(IFileSystem fileSystem)
 			{
 				results.Add(new UndoResult(entry, Success: false, ex.Message));
 			}
+
+			// A failed C -> B means the file at B is unsafe to use for B -> A.
+			if (!results[^1].Success && entry.Action is Manifest.MoveAction or Manifest.DupeAction)
+			{
+				blocked.Add(entry.Source);
+			}
 		}
 
 		return results;
 	}
 
-	private UndoResult UndoMove(ManifestEntry entry, bool dryRun)
+	private UndoResult UndoMove(ManifestEntry entry, bool dryRun, HashSet<string> blocked, Dictionary<string, bool> preview)
 	{
 		if (entry.Destination is null)
 		{
 			return new UndoResult(entry, Success: false, "Manifest entry has no destination");
 		}
 
-		if (!Path.IsPathRooted(entry.Source) || !Path.IsPathRooted(entry.Destination))
+		if (!Path.IsPathFullyQualified(entry.Source) || !Path.IsPathFullyQualified(entry.Destination))
 		{
 			return new UndoResult(entry, Success: false, "Manifest paths must be absolute");
 		}
 
-		if (!_fileSystem.FileExists(entry.Destination))
+		if (blocked.Contains(entry.Destination))
+		{
+			return new UndoResult(entry, Success: false, "A later move of this file could not be reversed");
+		}
+
+		_fileSystem.EnsureSafeDirectory(Path.GetDirectoryName(entry.Source)!);
+		_fileSystem.EnsureSafeDirectory(Path.GetDirectoryName(entry.Destination)!);
+		bool Exists(string path) => preview.TryGetValue(path, out var exists) ? exists : _fileSystem.FileExists(path);
+
+		if (!Exists(entry.Destination))
 		{
 			return new UndoResult(entry, Success: false, "File is no longer at the recorded destination");
 		}
 
-		if (_fileSystem.FileExists(entry.Source))
+		if (Exists(entry.Source) || _fileSystem.DirectoryExists(entry.Source))
 		{
 			return new UndoResult(entry, Success: false, "Original location is already occupied");
 		}
 
-		if (!dryRun)
+		if (dryRun)
+		{
+			preview[entry.Destination] = false;
+			preview[entry.Source] = true;
+		}
+		else
 		{
 			_fileSystem.CreateDirectory(Path.GetDirectoryName(entry.Source)!);
 			_fileSystem.MoveFile(entry.Destination, entry.Source);
@@ -72,11 +94,12 @@ public sealed class UndoService(IFileSystem fileSystem)
 
 	private UndoResult UndoRemovedDirectory(ManifestEntry entry, bool dryRun)
 	{
-		if (!Path.IsPathRooted(entry.Source))
+		if (!Path.IsPathFullyQualified(entry.Source))
 		{
 			return new UndoResult(entry, Success: false, "Manifest paths must be absolute");
 		}
 
+		_fileSystem.EnsureSafeDirectory(entry.Source);
 		if (!dryRun)
 		{
 			_fileSystem.CreateDirectory(entry.Source);

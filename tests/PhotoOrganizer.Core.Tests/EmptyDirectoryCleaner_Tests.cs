@@ -18,7 +18,7 @@ public class EmptyDirectoryCleaner_Tests
 	private void SetupDirectory(string path, string[] files, string[] subdirectories)
 	{
 		_fileSystem.EnumerateFiles(path, false).Returns(files);
-		_fileSystem.EnumerateDirectories(path, false).Returns(subdirectories);
+		_fileSystem.EnumerateDirectories(path, false, includeLinks: true).Returns(subdirectories);
 	}
 
 	[Fact]

@@ -14,4 +14,5 @@ public sealed record OrganizeOptions(
 	bool ReprocessOrganized = false,
 	int? BatchSize = null,
 	IReadOnlyList<string>? ExcludePatterns = null,
-	long? MinFileSizeBytes = null);
+	long? MinFileSizeBytes = null,
+	string? ActiveLog = null);

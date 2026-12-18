@@ -20,6 +20,12 @@ public class Manifest_Tests
 	}
 
 	[Fact]
+	public void Parse_RejectsTruncatedPath()
+	{
+		Should.Throw<FormatException>(() => Manifest.Parse("\"move\",\"C:\\a.jpg\",\"C:\\b.jpg"));
+	}
+
+	[Fact]
 	public void Parse_IgnoresHeaderAndBlankLines()
 	{
 		var content = "action,source,destination\r\n\r\n\"move\",\"C:\\a.jpg\",\"C:\\b.jpg\"\r\n";

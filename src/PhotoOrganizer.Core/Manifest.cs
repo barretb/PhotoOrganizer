@@ -9,14 +9,21 @@ public static class Manifest
 	public const string DupeAction = "dupe";
 	public const string RemoveDirectoryAction = "rmdir";
 
+	internal const string Header = "action,source,destination";
+
+	internal static string Row(ManifestEntry entry)
+	{
+		return $"{Quote(entry.Action)},{Quote(entry.Source)},{Quote(entry.Destination ?? string.Empty)}";
+	}
+
 	public static string Serialize(IEnumerable<ManifestEntry> entries)
 	{
 		var builder = new StringBuilder();
-		builder.AppendLine("action,source,destination");
+		builder.AppendLine(Header);
 
 		foreach (var entry in entries)
 		{
-			builder.AppendLine($"{Quote(entry.Action)},{Quote(entry.Source)},{Quote(entry.Destination ?? string.Empty)}");
+			builder.AppendLine(Row(entry));
 		}
 
 		return builder.ToString();
@@ -91,6 +98,11 @@ public static class Manifest
 			{
 				current.Append(c);
 			}
+		}
+
+		if (inQuotes)
+		{
+			throw new FormatException("Incomplete quoted field in the undo manifest.");
 		}
 
 		fields.Add(current.ToString());

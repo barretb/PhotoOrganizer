@@ -10,4 +10,5 @@ public sealed record ProgressUpdate(
 	int Processed,
 	int? Total,
 	string? CurrentPath = null,
-	string? Warning = null);
+	string? Warning = null,
+	bool Failed = false);

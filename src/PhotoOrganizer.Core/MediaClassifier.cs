@@ -27,6 +27,13 @@ public static class MediaClassifier
 		return SidecarExtensions.Contains(Path.GetExtension(path));
 	}
 
+	internal static string? CompanionKey(string path)
+	{
+		return Classify(path) != MediaCategory.Unknown || IsSidecar(path)
+			? Path.ChangeExtension(path, null)
+			: null;
+	}
+
 	public static MediaCategory Classify(string path)
 	{
 		var extension = Path.GetExtension(path);

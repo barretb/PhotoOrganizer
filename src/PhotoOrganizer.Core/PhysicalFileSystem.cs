@@ -12,6 +12,7 @@ public sealed class PhysicalFileSystem : IFileSystem
 
 	public IEnumerable<string> EnumerateFiles(string root, bool recurse)
 	{
+		EnsureSafeDirectory(root);
 		foreach (var file in Directory.EnumerateFiles(root, "*", Flat))
 		{
 			yield return file;
@@ -31,10 +32,10 @@ public sealed class PhysicalFileSystem : IFileSystem
 		}
 	}
 
-	public IEnumerable<string> EnumerateDirectories(string root, bool recurse)
+	public IEnumerable<string> EnumerateDirectories(string root, bool recurse, bool includeLinks = false)
 	{
-		// Reparse-point directories (junctions, symlinks) are never yielded or
-		// descended into: following one could carry the run outside the source tree.
+		// Cleanup needs to see directory links when testing emptiness. Never enter them.
+		EnsureSafeDirectory(root);
 		var pending = new Queue<string>();
 		pending.Enqueue(root);
 
@@ -44,18 +45,42 @@ public sealed class PhysicalFileSystem : IFileSystem
 
 			foreach (var directory in Directory.EnumerateDirectories(current, "*", Flat))
 			{
-				if (IsReparsePoint(directory))
+				var isLink = IsReparsePoint(directory);
+				if (!isLink || includeLinks)
 				{
-					continue;
+					yield return directory;
 				}
 
-				yield return directory;
-
-				if (recurse)
+				if (recurse && !isLink)
 				{
 					pending.Enqueue(directory);
 				}
 			}
+		}
+	}
+
+	public void EnsureSafeDirectory(string path)
+	{
+		// Inspect from the top down so even the attribute lookup does not traverse a link.
+		var directory = new DirectoryInfo(path);
+		if (directory.Parent is { } parent)
+		{
+			EnsureSafeDirectory(parent.FullName);
+		}
+
+		FileAttributes attributes;
+		try
+		{
+			attributes = File.GetAttributes(directory.FullName);
+		}
+		catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+		{
+			return; // A missing component can be created later.
+		}
+
+		if (attributes.HasFlag(FileAttributes.ReparsePoint) || !attributes.HasFlag(FileAttributes.Directory))
+		{
+			throw new IOException($"Expected a directory without junctions or symbolic links: {path}");
 		}
 	}
 
@@ -71,17 +96,21 @@ public sealed class PhysicalFileSystem : IFileSystem
 
 	public void CreateDirectory(string path)
 	{
+		EnsureSafeDirectory(path);
 		Directory.CreateDirectory(path);
 	}
 
 	public void MoveFile(string sourcePath, string destinationPath)
 	{
 		// File.Move without the overwrite flag throws if the destination exists.
+		EnsureSafeDirectory(Path.GetDirectoryName(Path.GetFullPath(sourcePath))!);
+		EnsureSafeDirectory(Path.GetDirectoryName(Path.GetFullPath(destinationPath))!);
 		File.Move(sourcePath, destinationPath);
 	}
 
 	public void DeleteDirectory(string path)
 	{
+		EnsureSafeDirectory(path);
 		Directory.Delete(path, recursive: false);
 	}
 
@@ -98,6 +127,31 @@ public sealed class PhysicalFileSystem : IFileSystem
 	public long GetFileSize(string path)
 	{
 		return new FileInfo(path).Length;
+	}
+
+	public bool ContentsEqual(string first, string second, CancellationToken cancellationToken)
+	{
+		using var left = File.OpenRead(first);
+		using var right = File.OpenRead(second);
+		if (left.Length != right.Length)
+		{
+			return false;
+		}
+
+		Span<byte> a = stackalloc byte[8192];
+		Span<byte> b = stackalloc byte[8192];
+		int count;
+		while ((count = left.Read(a)) > 0)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			right.ReadExactly(b[..count]);
+			if (!a[..count].SequenceEqual(b[..count]))
+			{
+				return false;
+			}
+		}
+
+		return right.ReadByte() == -1;
 	}
 
 	public string ComputeFileHash(string path, long? maxBytes)

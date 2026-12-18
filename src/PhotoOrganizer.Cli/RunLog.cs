@@ -14,7 +14,9 @@ public sealed class RunLog : IDisposable
 	{
 		if (logPath is not null)
 		{
-			_writer = new StreamWriter(logPath, append: false);
+			var path = Path.GetFullPath(logPath);
+			new Core.PhysicalFileSystem().EnsureSafeDirectory(Path.GetDirectoryName(path)!);
+			_writer = new StreamWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
 		}
 	}
 

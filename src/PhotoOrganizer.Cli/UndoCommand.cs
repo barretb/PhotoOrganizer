@@ -27,7 +27,16 @@ public sealed class UndoCommand : Command<UndoCommand.Settings>
 
 	public override int Execute(CommandContext context, Settings settings)
 	{
-		var entries = Manifest.Parse(File.ReadAllText(settings.ManifestPath));
+		List<ManifestEntry> entries;
+		try
+		{
+			entries = Manifest.Parse(File.ReadAllText(settings.ManifestPath));
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+		{
+			AnsiConsole.MarkupLine($"[red]Could not read the manifest. {Markup.Escape(ex.Message)}[/]");
+			return 1;
+		}
 
 		if (entries.Count == 0)
 		{
@@ -41,18 +50,19 @@ public sealed class UndoCommand : Command<UndoCommand.Settings>
 		}
 
 		using var cancellation = new CancellationTokenSource();
-		Console.CancelKeyPress += (_, e) =>
+		void Cancel(object? sender, ConsoleCancelEventArgs e)
 		{
 			if (!cancellation.IsCancellationRequested)
 			{
 				e.Cancel = true;
 				cancellation.Cancel();
 			}
-		};
+		}
 
 		using var log = new RunLog(null);
 		var logger = new ProgressLogger(log);
 		IReadOnlyList<UndoResult> results;
+		Console.CancelKeyPress += Cancel;
 
 		try
 		{
@@ -66,9 +76,24 @@ public sealed class UndoCommand : Command<UndoCommand.Settings>
 			AnsiConsole.MarkupLine("[red]Cancelled.[/]");
 			return 2;
 		}
+		finally
+		{
+			Console.CancelKeyPress -= Cancel;
+		}
+
+		if (settings.DryRun)
+		{
+			foreach (var result in results.Where(r => r.Success))
+			{
+				var entry = result.Entry;
+				var from = entry.Destination is null ? "Would recreate " : $"{Markup.Escape(entry.Destination)} -> ";
+				AnsiConsole.MarkupLine($"{from}[green]{Markup.Escape(entry.Source)}[/]");
+			}
+		}
 
 		var restored = results.Count(r => r.Success);
-		AnsiConsole.MarkupLine($"Restored [green]{restored:N0}[/] of {results.Count:N0} recorded action(s).");
+		var verb = settings.DryRun ? "Would restore" : "Restored";
+		AnsiConsole.MarkupLine($"{verb} [green]{restored:N0}[/] of {results.Count:N0} recorded action(s).");
 
 		foreach (var failure in results.Where(r => !r.Success))
 		{
@@ -76,6 +101,6 @@ public sealed class UndoCommand : Command<UndoCommand.Settings>
 				$"[yellow]Skipped:[/] {Markup.Escape(failure.Entry.Destination ?? failure.Entry.Source)} — {Markup.Escape(failure.Reason ?? "unknown reason")}");
 		}
 
-		return 0;
+		return restored == results.Count ? 0 : 1;
 	}
 }

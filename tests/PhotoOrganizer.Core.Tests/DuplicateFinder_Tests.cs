@@ -14,6 +14,7 @@ public class DuplicateFinder_Tests
 
 	public DuplicateFinder_Tests()
 	{
+		_fileSystem.ContentsEqual(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
 		_fileSystem.DirectoryExists(PhotosRoot).Returns(true);
 		_fileSystem.DirectoryExists(VideosRoot).Returns(true);
 		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([]);
@@ -158,7 +159,7 @@ public class DuplicateFinder_Tests
 	}
 
 	[Fact]
-	public void GroupsUnreadableFiles_GivenSameSize()
+	public void GroupsFilesWithoutDimensions_GivenIdenticalContent()
 	{
 		var a = @"C:\src\Photos\2020\01\a.jpg";
 		var b = @"C:\src\Photos\2020\01\b.jpg";
@@ -169,6 +170,25 @@ public class DuplicateFinder_Tests
 		var results = CreateSut().FlagDuplicates(Root, dryRun: false, [], null, null, null, CancellationToken.None);
 
 		results.Single().SourcePath.ShouldBe(b);
+	}
+
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void DoesNotFlagDifferentBytesWithoutDimensions_EvenWithHashCollision(bool sameHash)
+	{
+		var a = @"C:\src\Photos\a.jpg";
+		var b = @"C:\src\Photos\b.jpg";
+		_fileSystem.EnumerateFiles(PhotosRoot, true).Returns([a, b]);
+		SetupPhoto(a, 1000, null, null, new DateTime(2020, 1, 1));
+		SetupPhoto(b, 1000, null, null, new DateTime(2020, 1, 2));
+		_fileSystem.ComputeFileHash(a, Arg.Any<long?>()).Returns("A");
+		_fileSystem.ComputeFileHash(b, Arg.Any<long?>()).Returns(sameHash ? "A" : "B");
+		_fileSystem.ContentsEqual(a, b, CancellationToken.None).Returns(false);
+
+		CreateSut().FlagDuplicates(Root, false, [], null, null, null, CancellationToken.None).ShouldBeEmpty();
+		_fileSystem.Received(sameHash ? 1 : 0).ContentsEqual(a, b, CancellationToken.None);
+		_fileSystem.DidNotReceiveWithAnyArgs().MoveFile(default!, default!);
 	}
 
 	[Fact]

@@ -20,7 +20,7 @@ photoorganizer C:\Users\me\Pictures --recurse
 
 ## What you get
 
-After a run, your source folder contains three new top-level folders:
+PhotoOrganizer creates these folders as needed.
 
 ```
 Pictures\
@@ -36,7 +36,9 @@ Pictures\
   of its file dates** (created / modified) used.
 - **Files that belong together stay together.** A RAW+JPEG pair, a Live Photo's
   HEIC+MOV pair, and sidecar files (`.xmp`, `.aae`, `.thm`, `.lrv`) sharing a
-  photo's name all move to the same folder, keeping any rename suffix in sync.
+  photo's name in the same source folder share a destination and suffix.
+  If only `IMG.xmp` collides, the pair becomes `IMG-2.jpg` and `IMG-2.xmp`.
+  Filters apply to each file before grouping.
 - If two files would end up with the same name in the same folder, the later one
   is renamed `name-2.jpg`, `name-3.jpg`, and so on. No file is ever overwritten.
 - Files already inside `Photos\`, `Videos\`, or `Other\` are skipped, so it is
@@ -47,15 +49,15 @@ Pictures\
 | Option | What it does |
 |---|---|
 | `-r`, `--recurse` | Also organize files found in subfolders of the source. |
-| `--dry-run` | Show every planned action without touching anything. Fully simulates the other options too: duplicates are detected as if the planned moves had happened, and folders that would become empty are listed. |
+| `--dry-run` | Preview moves, cleanup and duplicates without writing a log, manifest or files. Later passes use the planned locations. A preview cannot predict permission errors or files changing during a run. |
 | `--remove-empty` | After organizing, delete folders left empty by the moves. Only truly empty folders can be removed. In a dry run, prints the folders that would be removed. |
 | `--find-dupes` | Run a second pass that flags likely duplicates (see below). |
 | `--dupe-folder` | With `--find-dupes`: instead of renaming duplicates in place, move them into a `Duplicates\` folder that mirrors their original subpath — easy to review and bulk-delete. |
 | `--exclude PATTERN` | Skip files or folders matching a glob pattern (e.g. `--exclude "*.tmp" --exclude "@eaDir"`). Repeatable; matches folder names too, case-insensitively. |
 | `--min-size BYTES` | Skip files smaller than this size — e.g. `--min-size 10240` ignores thumbnails under 10 KB. |
-| `--log PATH` | Also write everything the run prints (progress, summary, failures) to a file you can review later. |
+| `--log PATH` | Write progress, summary and failures to a new file. An existing path stops the run before organizing starts. Choose a fresh name for each batch. Dry runs ignore this option. |
 | `--reprocess` | Re-evaluate files already inside `Photos\`, `Videos\`, and `Other\` (ignored by default). Files whose correct folder has changed — a fixed date, or a photo that landed in `Other\` — are moved to the right place; files already in the right place are left untouched. The organized folders are always scanned fully, even without `--recurse`. |
-| `--batch-size N` | Organize at most N files in this run, then stop. If more files remain, a yellow notice is printed at exit: run the same command again to continue where it left off. Useful for working through a huge library in controlled chunks. Applies to the organize pass; `--find-dupes` and `--remove-empty` still run afterwards. |
+| `--batch-size N` | Target N files during organizing. A group that won't fit waits for the next batch, unless it is the first group. A photo and sidecar move together even with `--batch-size 1`. Files already in place use no slots during `--reprocess`. Repeat the command when the CLI reports more files. Cleanup and duplicate detection still run across the library. |
 | `--threads N` | How many files to process at once. Defaults to your processor count, which is right for SSDs. On an older spinning hard drive, try `--threads 1` or `2` if a run seems slow. |
 
 ## Finding duplicates
@@ -64,11 +66,14 @@ Pictures\
 photoorganizer C:\Users\me\Pictures --find-dupes
 ```
 
-The duplicate pass compares files inside the organized `Photos\` and `Videos\`
-folders in three stages: same file size first, then same metadata signature
-(pixel dimensions for photos; duration and dimensions for videos), and finally a
-**content hash check that proves the files are byte-for-byte identical** —
-different files are never flagged, no matter how similar they look.
+The duplicate pass checks standalone media in `Photos\` and `Videos\`. It
+honors `--exclude` and `--min-size`. Sidecars and media with same-stem
+companions in the same folder stay in place, even if the companion is excluded.
+This protects pairs at the cost of leaving some duplicates for manual review.
+
+The app narrows candidates by media category, size, available dimensions and
+video duration. It hashes the first 64 KB, then the full file, and compares
+matching files byte for byte before flagging them.
 
 In each group of confirmed duplicates, the **oldest file keeps its place**; the
 others are renamed with a `-dupe` suffix (e.g. `IMG_1234-dupe.jpg`), or — with
@@ -78,20 +83,20 @@ already flagged are left alone on later runs.
 
 ## Undoing a run
 
-Every run that changes anything writes a **manifest** to the
-`<source>\.photoorganizer\` folder and prints its path. To reverse that run:
+Before the first move or directory removal, the app opens a unique CSV manifest
+in `<source>\.photoorganizer\`. If it cannot open the file, it stops. Each
+successful action gets a row immediately. To reverse a run, use the path printed
+by the app. Preview the undo by adding `--dry-run`.
 
 ```
-photoorganizer undo "C:\path\to\.photoorganizer\manifest-20260723-142927.csv"
+photoorganizer undo "C:\path\to\.photoorganizer\manifest-20260723-142927-1b85928b89a94fd79164840cef733409.csv"
 ```
 
-Files move back to where they came from and removed folders are recreated. The
-undo never overwrites: if a file's original spot is occupied or the file has
-moved since, that entry is skipped and reported. `--dry-run` previews an undo.
-
-Combined with `--dry-run`, the duplicate pass previews accurately: files that the
-organize pass *would* move into `Photos\` or `Videos\` are included in the
-comparison at their planned locations, alongside files already organized.
+Undo works backward through the rows and recreates removed directories.
+If an original path is occupied or a moved file is missing, undo skips that
+action and earlier moves that depend on it. Independent actions continue.
+Only use manifests you trust. Undo checks paths and cannot tell whether someone
+replaced a file at its final location.
 
 ## Reading the progress log
 
@@ -117,9 +122,9 @@ for every file. The log now makes that visible instead of silent.
 
 ## Good to know
 
-- **Folder shortcuts are not followed.** Junctions and symbolic links inside the
-  source are ignored, so the tool can never wander outside the folder you gave it.
-  Cloud placeholder files (OneDrive, Dropbox) are still organized normally.
+- Scans skip junctions and symbolic links to directories. The app refuses linked
+  directories in paths it needs to enter directly, including output and undo
+  paths. Cloud placeholder files are still eligible.
 - **Folders it can't read are skipped**, not fatal — the run continues and the
   summary reports any per-file failures.
 - Deleted empty folders do **not** go to the Recycle Bin, but only truly empty
@@ -127,6 +132,9 @@ for every file. The log now makes that visible instead of silent.
 
 ## Stopping a run
 
-Press `Ctrl+C` once to cancel gracefully — files already moved stay where they
-are, and running the tool again picks up where it left off. If the run is stuck
-inside a slow network operation, press `Ctrl+C` a second time to force quit.
+Press `Ctrl+C` once to cancel gracefully. Completed changes stay in place and
+can be reversed using the manifest. A second `Ctrl+C` forces the process to
+exit, which can interrupt a move before the app records it.
+
+The CLI returns `0` on success, `1` for a failed run, partial failure or skipped
+undo actions, and `2` on cooperative cancellation.

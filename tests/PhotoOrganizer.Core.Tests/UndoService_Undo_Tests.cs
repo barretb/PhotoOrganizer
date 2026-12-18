@@ -80,6 +80,9 @@ public class UndoService_Undo_Tests
 	[InlineData("move", @"relative\a.jpg", @"C:\src\Photos\a.jpg")]
 	[InlineData("move", @"C:\src\a.jpg", @"relative\Photos\a.jpg")]
 	[InlineData("rmdir", @"relative\emptied", null)]
+	[InlineData("rmdir", @"\rooted", null)]
+	[InlineData("move", @"C:relative.jpg", @"C:\src\Photos\a.jpg")]
+	[InlineData("dupe", @"C:\src\Photos\a.jpg", @"\rooted.jpg")]
 	public void RejectsEntry_GivenRelativePath(string action, string source, string? destination)
 	{
 		_fileSystem.FileExists(Arg.Any<string>()).Returns(true);

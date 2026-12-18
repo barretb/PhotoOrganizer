@@ -18,7 +18,7 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		public bool Recurse { get; init; }
 
 		[CommandOption("--find-dupes")]
-		[Description("Second pass: flag likely duplicates in the organized folders with a -dupe suffix.")]
+		[Description("Flag byte-identical standalone media in Photos and Videos. Skip companion groups.")]
 		public bool FindDupes { get; init; }
 
 		[CommandOption("--dupe-folder")]
@@ -50,11 +50,11 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		public long? MinSize { get; init; }
 
 		[CommandOption("--log <PATH>")]
-		[Description("Also write all progress output, the summary, and failures to this file.")]
+		[Description("Create a new log with progress, summary and failures. Ignored during --dry-run.")]
 		public string? LogPath { get; init; }
 
 		[CommandOption("--batch-size <COUNT>")]
-		[Description("Process at most this many files, then stop. A notice is printed if more files remain.")]
+		[Description("Target this many files per batch. A larger first companion group stays together.")]
 		public int? BatchSize { get; init; }
 
 		public override ValidationResult Validate()
@@ -82,64 +82,65 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 
 	public override int Execute(CommandContext context, Settings settings)
 	{
-		var source = Path.GetFullPath(settings.SourcePath);
+		var source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(settings.SourcePath));
 		var fileSystem = new PhysicalFileSystem();
 		var reader = new MetadataReader();
 
 		using var cancellation = new CancellationTokenSource();
-		Console.CancelKeyPress += (_, e) =>
+		void Cancel(object? sender, ConsoleCancelEventArgs e)
 		{
-			// First Ctrl+C: cancel cooperatively. Second Ctrl+C: let the process die,
-			// so a run blocked inside the filesystem can still be killed.
 			if (!cancellation.IsCancellationRequested)
 			{
 				e.Cancel = true;
 				cancellation.Cancel();
 				AnsiConsole.MarkupLine("[yellow]Cancelling — press Ctrl+C again to force quit.[/]");
 			}
-		};
+		}
 
-		RunLog log;
-
+		Console.CancelKeyPress += Cancel;
 		try
 		{
-			log = new RunLog(settings.LogPath);
-		}
-		catch (Exception ex)
-		{
-			AnsiConsole.MarkupLine($"[red]Could not open log file: {Markup.Escape(ex.Message)}[/]");
-			return 1;
-		}
-
-		using (log)
-		{
+			fileSystem.EnsureSafeDirectory(Path.Combine(source, OrganizeService.StateFolderName));
+			var activeLog = !settings.DryRun && settings.LogPath is { } path ? Path.GetFullPath(path) : null;
+			using var log = new RunLog(activeLog);
 			if (settings.DryRun)
 			{
-				log.Emit("[yellow]Dry run — no files will be moved or renamed.[/]");
+				log.Emit("[yellow]Dry run — no files will be changed.[/]");
+				if (settings.LogPath is not null)
+				{
+					log.Emit("[yellow]Ignoring --log during --dry-run.[/]");
+				}
 			}
 
 			var logger = new ProgressLogger(log);
+			using var manifest = settings.DryRun ? null : new RunManifest(source);
+			var filter = new ExcludeFilter(settings.Exclude ?? [], settings.MinSize, fileSystem, activeLog);
+			var options = new OrganizeOptions(
+				source, settings.Recurse, settings.DryRun, settings.Threads,
+				ReprocessOrganized: settings.Reprocess, BatchSize: settings.BatchSize,
+				ExcludePatterns: settings.Exclude, MinFileSizeBytes: settings.MinSize, ActiveLog: activeLog);
 
 			try
 			{
-				var organizeOutcome = RunOrganizePass(settings, source, fileSystem, reader, logger, cancellation.Token);
-				var organizeResults = organizeOutcome.Actions;
-				var removedDirectories = RunCleanupPass(settings, source, fileSystem, organizeResults, logger, cancellation.Token);
-				var dupeResults = RunDuplicatePass(settings, source, fileSystem, reader, organizeResults, logger, cancellation.Token);
+				var outcome = new OrganizeService(fileSystem, reader, manifest).Organize(options, logger.Report, cancellation.Token);
+				var organizeResults = outcome.Actions;
+				var cleaner = new EmptyDirectoryCleaner(fileSystem, filter, manifest);
+				var removedDirectories = RunCleanupPass(settings, source, cleaner, organizeResults, logger, cancellation.Token);
+				var finder = new DuplicateFinder(fileSystem, reader, filter, manifest);
+				var dupeResults = RunDuplicatePass(settings, source, finder, organizeResults, logger, cancellation.Token);
 				logger.Finish();
 
 				RenderPlannedActions(settings, organizeResults, dupeResults, removedDirectories, log);
-				RenderSummary(organizeResults, dupeResults, removedDirectories, organizeOutcome.ExcludedCount, log);
+				var failures = logger.Failures + organizeResults.Concat(dupeResults).Count(r => r.Type == FileActionType.Failed);
+				RenderSummary(organizeResults, dupeResults, removedDirectories, outcome.ExcludedCount, failures, log);
 				RenderFailures(organizeResults.Concat(dupeResults), log);
 
-				WriteManifest(settings, source, organizeResults, dupeResults, removedDirectories, log);
-
-				if (organizeOutcome.BatchLimitReached)
+				if (outcome.BatchLimitReached)
 				{
-					log.Emit(
-						$"[yellow]Batch size of {settings.BatchSize:N0} reached — there may be more files to process. " +
-						"Run the command again to continue.[/]");
+					log.Emit("[yellow]More files remain. Run the command again to continue the next batch.[/]");
 				}
+
+				return failures == 0 ? 0 : 1;
 			}
 			catch (OperationCanceledException)
 			{
@@ -147,43 +148,33 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 				log.Emit("[red]Cancelled.[/]");
 				return 2;
 			}
+			finally
+			{
+				if (manifest?.FilePath is { } manifestPath)
+				{
+					log.Emit($"[grey]Undo this run with[/] photoorganizer undo \"{Markup.Escape(manifestPath)}\"");
+				}
+			}
 		}
-
-		return 0;
-	}
-
-	private static OrganizeResult RunOrganizePass(
-		Settings settings, string source, IFileSystem fileSystem, IMetadataReader reader,
-		ProgressLogger logger, CancellationToken cancellationToken)
-	{
-		var service = new OrganizeService(fileSystem, reader);
-
-		// The active log file must never be organized out from under its own writer.
-		var excludes = settings.Exclude ?? [];
-
-		if (settings.LogPath is { } logPath)
+		catch (Exception ex)
 		{
-			excludes = [.. excludes, Path.GetFileName(logPath)];
+			AnsiConsole.MarkupLine($"[red]Run failed. {Markup.Escape(ex.Message)}[/]");
+			return 1;
 		}
-
-		var options = new OrganizeOptions(
-			source, settings.Recurse, settings.DryRun, settings.Threads,
-			ReprocessOrganized: settings.Reprocess, BatchSize: settings.BatchSize,
-			ExcludePatterns: excludes, MinFileSizeBytes: settings.MinSize);
-
-		return service.Organize(options, logger.Report, cancellationToken);
+		finally
+		{
+			Console.CancelKeyPress -= Cancel;
+		}
 	}
 
 	private static IReadOnlyList<string> RunCleanupPass(
-		Settings settings, string source, IFileSystem fileSystem, IReadOnlyList<FileAction> organizeResults,
+		Settings settings, string source, EmptyDirectoryCleaner cleaner, IReadOnlyList<FileAction> organizeResults,
 		ProgressLogger logger, CancellationToken cancellationToken)
 	{
 		if (!settings.RemoveEmpty)
 		{
 			return [];
 		}
-
-		var cleaner = new EmptyDirectoryCleaner(fileSystem);
 
 		if (settings.DryRun)
 		{
@@ -192,22 +183,21 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 				.Select(r => r.SourcePath)
 				.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-			return cleaner.PredictEmptyDirectories(source, departing, logger.Report, cancellationToken);
+			var arriving = organizeResults.Where(r => r.DestinationPath is not null).Select(r => r.DestinationPath!);
+			return cleaner.PredictEmptyDirectories(source, departing, logger.Report, cancellationToken, arriving);
 		}
 
 		return cleaner.RemoveEmptyDirectories(source, logger.Report, cancellationToken);
 	}
 
 	private static IReadOnlyList<FileAction> RunDuplicatePass(
-		Settings settings, string source, IFileSystem fileSystem, IMetadataReader reader,
+		Settings settings, string source, DuplicateFinder finder,
 		IReadOnlyList<FileAction> organizeResults, ProgressLogger logger, CancellationToken cancellationToken)
 	{
 		if (!settings.FindDupes)
 		{
 			return [];
 		}
-
-		var finder = new DuplicateFinder(fileSystem, reader);
 
 		return finder.FlagDuplicates(
 			source,
@@ -245,7 +235,7 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 
 	private static void RenderSummary(
 		IReadOnlyList<FileAction> organizeResults, IReadOnlyList<FileAction> dupeResults,
-		IReadOnlyList<string> removedDirectories, int excludedCount, RunLog log)
+		IReadOnlyList<string> removedDirectories, int excludedCount, int failures, RunLog log)
 	{
 		var moved = organizeResults
 			.Where(r => r.Type is FileActionType.Moved or FileActionType.MovedRenamed)
@@ -261,7 +251,7 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 			("Excluded by filters", excludedCount),
 			("Duplicates flagged", dupeResults.Count(r => r.Type == FileActionType.MovedRenamed)),
 			("Empty directories removed", removedDirectories.Count),
-			("Failures", organizeResults.Concat(dupeResults).Count(r => r.Type == FileActionType.Failed)),
+			("Failures", failures),
 		};
 
 		var table = new Table().Border(TableBorder.Rounded).Title("Summary");
@@ -276,46 +266,6 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 		}
 
 		AnsiConsole.Write(table);
-	}
-
-	private static void WriteManifest(
-		Settings settings, string source, IReadOnlyList<FileAction> organizeResults,
-		IReadOnlyList<FileAction> dupeResults, IReadOnlyList<string> removedDirectories, RunLog log)
-	{
-		if (settings.DryRun)
-		{
-			return;
-		}
-
-		// Chronological order (moves, directory removals, dupe renames) so that
-		// reversed replay during undo restores state correctly.
-		var entries = organizeResults
-			.Where(r => r.Type is FileActionType.Moved or FileActionType.MovedRenamed)
-			.Select(r => new ManifestEntry(Manifest.MoveAction, r.SourcePath, r.DestinationPath))
-			.Concat(removedDirectories.Select(d => new ManifestEntry(Manifest.RemoveDirectoryAction, d, null)))
-			.Concat(dupeResults
-				.Where(r => r.Type == FileActionType.MovedRenamed)
-				.Select(r => new ManifestEntry(Manifest.DupeAction, r.SourcePath, r.DestinationPath)))
-			.ToList();
-
-		if (entries.Count == 0)
-		{
-			return;
-		}
-
-		try
-		{
-			var stateFolder = Path.Combine(source, OrganizeService.StateFolderName);
-			Directory.CreateDirectory(stateFolder);
-			var manifestPath = Path.Combine(stateFolder, $"manifest-{DateTime.Now:yyyyMMdd-HHmmss}.csv");
-			File.WriteAllText(manifestPath, Manifest.Serialize(entries));
-			log.Emit(
-				$"[grey]Manifest written to {Markup.Escape(manifestPath)} — reverse this run with:[/] photoorganizer undo \"{Markup.Escape(manifestPath)}\"");
-		}
-		catch (Exception ex)
-		{
-			log.Emit($"[yellow]Could not write the manifest: {Markup.Escape(ex.Message)}[/]");
-		}
 	}
 
 	private static void RenderFailures(IEnumerable<FileAction> results, RunLog log)

@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace PhotoOrganizer.Core;
 
-public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader metadataReader)
+public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader metadataReader, RunManifest? manifest = null)
 {
 	public const string PhotosFolderName = "Photos";
 	public const string VideosFolderName = "Videos";
@@ -23,10 +23,10 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 		var slowThreshold = options.SlowFileThreshold ?? DefaultSlowFileThreshold;
 		var parallelOptions = ParallelismDefaults.Build(options.MaxDegreeOfParallelism, cancellationToken);
 
-		// Phase 0 (sequential): find candidate files, stopping at the batch size.
-		// Seeing one file past the limit proves more work remains. Excluded files
-		// are dropped here and never count toward the batch.
-		var excludeFilter = new ExcludeFilter(options.ExcludePatterns ?? [], options.MinFileSizeBytes, _fileSystem);
+		// Finish the current directory before cutting a batch. Companions need
+		// not be adjacent in the enumeration. Reprocessing also needs dates to
+		// distinguish work from files already in place.
+		var excludeFilter = new ExcludeFilter(options.ExcludePatterns ?? [], options.MinFileSizeBytes, _fileSystem, options.ActiveLog);
 		var files = new List<string>();
 		var batchLimitReached = false;
 		var excludedCount = 0;
@@ -41,7 +41,8 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 				continue;
 			}
 
-			if (options.BatchSize is { } limit && files.Count >= limit)
+			if (!options.ReprocessOrganized && options.BatchSize is { } limit && files.Count >= limit
+				&& !PathsEqual(Path.GetDirectoryName(files[^1])!, Path.GetDirectoryName(file)!))
 			{
 				batchLimitReached = true;
 				break;
@@ -49,6 +50,23 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 
 			files.Add(file);
 			onProgress?.Invoke(new ProgressUpdate(ProgressPhase.Enumerating, files.Count, null, file));
+		}
+
+		if (!options.ReprocessOrganized && options.BatchSize is { } size && files.Count > size)
+		{
+			var selected = new HashSet<int>();
+			foreach (var group in GroupFiles(files))
+			{
+				if (selected.Count > 0 && selected.Count + group.Count > size)
+				{
+					batchLimitReached = true;
+					break;
+				}
+
+				selected.UnionWith(group);
+			}
+
+			files = files.Where((_, i) => selected.Contains(i)).ToList();
 		}
 
 		// Phase 1 (parallel): classify and resolve dates — the metadata reads dominate runtime.
@@ -82,90 +100,102 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 		var results = new FileAction[files.Count];
 		var plannedDestinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		var moves = new List<(int Index, string SourcePath, string DestinationPath)>();
-		var companionGroups = BuildCompanionGroups(plans);
-		var planned = new bool[plans.Length];
+		var checkedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		var planningProgress = 0;
+		var accepted = new List<int>();
 
-		string? PlanFile(int index, string? desiredOverride)
+		bool Occupied(string candidate, string source)
 		{
-			var plan = plans[index];
-			planned[index] = true;
-			planningProgress++;
-			onProgress?.Invoke(new ProgressUpdate(ProgressPhase.PlanningDestinations, planningProgress, plans.Length, plan.SourcePath));
-
-			if (plan.EarlyResult is { } early)
-			{
-				results[index] = early;
-				return null;
-			}
-
-			var desired = desiredOverride ?? plan.DesiredPath!;
-
-			// A file already sitting at its computed destination stays put — checked
-			// before uniqueness so it is never collision-renamed against itself.
-			if (string.Equals(desired, plan.SourcePath, StringComparison.OrdinalIgnoreCase))
-			{
-				results[index] = new FileAction(plan.SourcePath, null, FileActionType.Skipped, plan.Category);
-				return plan.SourcePath;
-			}
-
-			var destination = UniqueNameGenerator.MakeUnique(
-				desired,
-				p => plannedDestinations.Contains(p) || _fileSystem.FileExists(p));
-
-			plannedDestinations.Add(destination);
-
-			var type = string.Equals(destination, desired, StringComparison.OrdinalIgnoreCase)
-				? FileActionType.Moved
-				: FileActionType.MovedRenamed;
-
-			results[index] = new FileAction(plan.SourcePath, destination, type, plan.Category);
-
-			if (!options.DryRun)
-			{
-				moves.Add((index, plan.SourcePath, destination));
-			}
-
-			return destination;
+			return !PathsEqual(candidate, source) && (plannedDestinations.Contains(candidate)
+				|| _fileSystem.FileExists(candidate) || _fileSystem.DirectoryExists(candidate));
 		}
 
-		for (var i = 0; i < plans.Length; i++)
+		foreach (var members in GroupFiles(files))
 		{
 			cancellationToken.ThrowIfCancellationRequested();
+			var primary = members.Count == 1 ? members[0] : SelectPrimary(members, plans);
+			var desired = plans[primary].DesiredPath;
+			string? shared = null;
 
-			if (planned[i])
+			if (desired is not null)
 			{
-				continue;
+				CheckDirectory(desired);
+				// Reserve the first stem that works for every extension, even if
+				// only a sidecar collides at the proposed destination.
+				shared = UniqueNameGenerator.MakeUnique(desired, candidate => members.Any(i =>
+					Occupied(i == primary ? candidate : Path.ChangeExtension(candidate, Path.GetExtension(files[i])), files[i])));
 			}
 
-			if (!companionGroups.TryGetValue(i, out var members))
+			var pending = 0;
+			foreach (var i in members)
 			{
-				PlanFile(i, null);
-				continue;
-			}
-
-			var primary = SelectPrimary(members, plans);
-
-			if (plans[primary].EarlyResult is not null || plans[primary].DesiredPath is null)
-			{
-				foreach (var member in members.Where(m => !planned[m]))
+				var plan = plans[i];
+				onProgress?.Invoke(new ProgressUpdate(ProgressPhase.PlanningDestinations, ++planningProgress, plans.Length, plan.SourcePath));
+				if (plan.EarlyResult is { } early)
 				{
-					PlanFile(member, null);
+					results[i] = early;
+					continue;
 				}
 
-				continue;
+				string destination;
+				bool renamed;
+				if (shared is not null)
+				{
+					destination = i == primary ? shared : Path.ChangeExtension(shared, Path.GetExtension(plan.SourcePath));
+					renamed = !PathsEqual(shared, desired!);
+				}
+				else
+				{
+					// If the primary could not be dated, plan remaining files independently.
+					CheckDirectory(plan.DesiredPath!);
+					destination = UniqueNameGenerator.MakeUnique(plan.DesiredPath!, p => Occupied(p, plan.SourcePath));
+					renamed = !PathsEqual(destination, plan.DesiredPath!);
+				}
+
+				if (PathsEqual(destination, plan.SourcePath))
+				{
+					results[i] = new FileAction(plan.SourcePath, null, FileActionType.Skipped, plan.Category);
+					continue;
+				}
+
+				plannedDestinations.Add(destination);
+				var type = renamed ? FileActionType.MovedRenamed : FileActionType.Moved;
+				results[i] = new FileAction(plan.SourcePath, destination, type, plan.Category);
+				pending++;
 			}
 
-			var primaryDestination = PlanFile(primary, null)!;
-			var directory = Path.GetDirectoryName(primaryDestination)!;
-			var baseName = Path.GetFileNameWithoutExtension(primaryDestination);
-
-			foreach (var member in members.Where(m => m != primary))
+			if (options.BatchSize is { } budget && moves.Count > 0 && pending > 0 && moves.Count + pending > budget)
 			{
-				var desired = Path.Combine(directory, baseName + Path.GetExtension(plans[member].SourcePath));
-				PlanFile(member, desired);
+				batchLimitReached = true;
+				break;
+			}
+
+			accepted.AddRange(members);
+			foreach (var i in members)
+			{
+				if (results[i].DestinationPath is { } destination)
+				{
+					moves.Add((i, files[i], destination));
+				}
 			}
 		}
+
+		void CheckDirectory(string destination)
+		{
+			var directory = Path.GetDirectoryName(destination)!;
+			if (checkedDirectories.Add(directory))
+			{
+				_fileSystem.EnsureSafeDirectory(directory);
+			}
+		}
+
+		if (options.DryRun || moves.Count == 0)
+		{
+			return Outcome();
+		}
+
+		cancellationToken.ThrowIfCancellationRequested();
+		manifest?.Prepare();
 
 		// Phase 3 (parallel): perform the moves — every destination is already unique,
 		// so no two moves can target the same path.
@@ -184,11 +214,20 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 					move.SourcePath, null, FileActionType.Failed, results[move.Index].Category, ex.Message);
 			}
 
+			if (results[move.Index].Type != FileActionType.Failed)
+			{
+				manifest?.Record(new ManifestEntry(Manifest.MoveAction, move.SourcePath, move.DestinationPath));
+			}
+
 			onProgress?.Invoke(new ProgressUpdate(
 				ProgressPhase.MovingFiles, Interlocked.Increment(ref movesProcessed), moves.Count, move.SourcePath));
 		});
 
-		return new OrganizeResult(results, batchLimitReached, excludedCount);
+		return Outcome();
+
+		OrganizeResult Outcome() => new(
+			accepted.Count == results.Length ? results : accepted.Order().Select(i => results[i]).ToList(),
+			batchLimitReached, excludedCount);
 	}
 
 	/// <summary>
@@ -285,51 +324,40 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 		}
 	}
 
-	/// <summary>
-	/// Groups plan indices by (source directory, base name). A group qualifies when it
-	/// has two or more members and at least one photo/video; members are media files
-	/// and sidecar files — other files keep their independent handling.
-	/// </summary>
-	private static Dictionary<int, List<int>> BuildCompanionGroups(Plan[] plans)
+	// Return whole groups in first-seen order. Sidecars alone are independent files.
+	private static IEnumerable<List<int>> GroupFiles(List<string> files)
 	{
-		var byKey = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
-
-		for (var i = 0; i < plans.Length; i++)
+		var groups = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+		for (var i = 0; i < files.Count; i++)
 		{
-			var plan = plans[i];
-			var isMedia = plan.Category is MediaCategory.Photo or MediaCategory.Video;
-
-			if (!isMedia && !MediaClassifier.IsSidecar(plan.SourcePath))
+			if (MediaClassifier.CompanionKey(files[i]) is not { } key)
 			{
 				continue;
 			}
 
-			var key = Path.GetDirectoryName(plan.SourcePath) + "|" + Path.GetFileNameWithoutExtension(plan.SourcePath);
-
-			if (!byKey.TryGetValue(key, out var list))
+			if (!groups.TryGetValue(key, out var members))
 			{
-				byKey[key] = list = [];
+				groups[key] = members = [];
 			}
 
-			list.Add(i);
+			members.Add(i);
 		}
 
-		var groups = new Dictionary<int, List<int>>();
-
-		foreach (var members in byKey.Values)
+		for (var i = 0; i < files.Count; i++)
 		{
-			if (members.Count < 2 || !members.Any(m => plans[m].Category is MediaCategory.Photo or MediaCategory.Video))
+			if (MediaClassifier.CompanionKey(files[i]) is { } key && groups[key] is { Count: > 1 } members
+				&& members.Any(m => MediaClassifier.Classify(files[m]) != MediaCategory.Unknown))
 			{
-				continue;
+				if (members[0] == i)
+				{
+					yield return members;
+				}
 			}
-
-			foreach (var member in members)
+			else
 			{
-				groups[member] = members;
+				yield return [i];
 			}
 		}
-
-		return groups;
 	}
 
 	/// <summary>The member with the most reliable date wins; photos beat videos on ties.</summary>
