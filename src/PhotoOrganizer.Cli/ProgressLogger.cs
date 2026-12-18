@@ -14,7 +14,7 @@ public sealed class ProgressLogger(RunLog output)
 {
 	private readonly RunLog _output = output;
 
-	private static readonly TimeSpan ProgressLineInterval = TimeSpan.FromSeconds(2);
+	private static readonly TimeSpan _progressLineInterval = TimeSpan.FromSeconds(2);
 
 	private readonly Lock _gate = new();
 	private readonly Stopwatch _phaseTimer = new();
@@ -50,7 +50,7 @@ public sealed class ProgressLogger(RunLog output)
 				return;
 			}
 
-			if (_sinceLastLine.Elapsed >= ProgressLineInterval)
+			if (_sinceLastLine.Elapsed >= _progressLineInterval)
 			{
 				_sinceLastLine.Restart();
 				var total = update.Total is { } t ? $" of {t:N0}" : string.Empty;

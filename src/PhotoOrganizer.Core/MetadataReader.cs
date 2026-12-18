@@ -67,7 +67,10 @@ public sealed class MetadataReader : IMetadataReader
 
 		foreach (var header in directories.OfType<QuickTimeMovieHeaderDirectory>())
 		{
-			if (createdAt is null && header.TryGetDateTime(QuickTimeMovieHeaderDirectory.TagCreated, out var created))
+			// A zero creation field decodes as the QuickTime epoch. Let the
+			// normal filename and filesystem fallbacks handle undated recordings.
+			if (createdAt is null && header.TryGetDateTime(QuickTimeMovieHeaderDirectory.TagCreated, out var created)
+				&& created != new DateTime(1904, 1, 1))
 			{
 				createdAt = created;
 			}

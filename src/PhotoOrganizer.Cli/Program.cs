@@ -15,6 +15,8 @@ public static class Program
 				.WithDescription("Reverse a previous run using its manifest file.");
 		});
 
-		return app.Run(args);
+		// Spectre returns -1 for parsing and validation errors.
+		var exitCode = app.Run(args);
+		return exitCode < 0 ? 1 : exitCode;
 	}
 }

@@ -27,6 +27,8 @@ See [docs/user-guide.md](docs/user-guide.md) for the full user manual.
   - Companion files travel together: RAW+JPEG pairs, Live Photo HEIC+MOV pairs, and
     sidecars (`.xmp`, `.aae`, `.thm`, `.lrv`) follow their primary file — including
     its collision suffix. The member with the most reliable date leads.
+    An unrelated photo or sidecar with the same base name also triggers a suffix.
+    If a move fails, the app tries to return any companions it already moved.
   - `--batch-size` keeps companion groups together. The first group can exceed the
     target. Already settled files take no slots when using `--reprocess`.
 - **Cleanup** (`--remove-empty`) removes empty directories after organizing
@@ -58,7 +60,7 @@ See [docs/user-guide.md](docs/user-guide.md) for the full user manual.
 Core passes stream `ProgressUpdate` records (phase, processed/total, current
 path, optional slow-file warning) to a callback; the CLI's `ProgressLogger`
 renders them as timestamped phase start/finish lines, throttled progress lines,
-and immediate warnings. Ctrl+C cancels cooperatively. A second Ctrl+C forces
+and immediate warnings. Ctrl+C lets active groups finish. A second Ctrl+C forces
 the process to exit and can interrupt recording a move. The CLI returns 0 on
 success, 1 for run failures or incomplete undo, and 2 on cooperative cancellation.
 

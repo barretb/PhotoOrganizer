@@ -33,12 +33,17 @@ Pictures\
   headers for videos). If a file has no date metadata, a **date in the file name**
   is used next (`IMG_20210510_123456.jpg`, WhatsApp's `IMG-20200101-WA0001.jpg`,
   `Screenshot 2023-04-11…`, and similar). Only as a last resort is the **earlier
-  of its file dates** (created / modified) used.
+  of its file dates** (created / modified) used. A zero QuickTime creation
+  timestamp falls back to the filename and file dates.
 - **Files that belong together stay together.** A RAW+JPEG pair, a Live Photo's
   HEIC+MOV pair, and sidecar files (`.xmp`, `.aae`, `.thm`, `.lrv`) sharing a
   photo's name in the same source folder share a destination and suffix.
   If only `IMG.xmp` collides, the pair becomes `IMG-2.jpg` and `IMG-2.xmp`.
-  Filters apply to each file before grouping.
+  A matching base name from another folder also gets a suffix to avoid
+  creating unrelated pairs. Filters apply to each file before grouping.
+  If a group member fails to move, PhotoOrganizer tries to return the others
+  to their original locations. It reports any file it cannot return and
+  keeps that move in the undo manifest.
 - If two files would end up with the same name in the same folder, the later one
   is renamed `name-2.jpg`, `name-3.jpg`, and so on. No file is ever overwritten.
 - Files already inside `Photos\`, `Videos\`, or `Other\` are skipped, so it is
@@ -52,9 +57,9 @@ Pictures\
 | `--dry-run` | Preview moves, cleanup and duplicates without writing a log, manifest or files. Later passes use the planned locations. A preview cannot predict permission errors or files changing during a run. |
 | `--remove-empty` | After organizing, delete folders left empty by the moves. Only truly empty folders can be removed. In a dry run, prints the folders that would be removed. |
 | `--find-dupes` | Run a second pass that flags likely duplicates (see below). |
-| `--dupe-folder` | With `--find-dupes`: instead of renaming duplicates in place, move them into a `Duplicates\` folder that mirrors their original subpath — easy to review and bulk-delete. |
+| `--dupe-folder` | Requires `--find-dupes`. Move duplicates into a `Duplicates\` folder that mirrors their original subpath — easy to review and bulk-delete. |
 | `--exclude PATTERN` | Skip files or folders matching a glob pattern (e.g. `--exclude "*.tmp" --exclude "@eaDir"`). Repeatable; matches folder names too, case-insensitively. |
-| `--min-size BYTES` | Skip files smaller than this size — e.g. `--min-size 10240` ignores thumbnails under 10 KB. |
+| `--min-size BYTES` | Skip smaller files. An unreadable size leaves the group in place and counts as a failure. For example, `--min-size 10240` ignores thumbnails under 10 KB. |
 | `--log PATH` | Write progress, summary and failures to a new file. An existing path stops the run before organizing starts. Choose a fresh name for each batch. Dry runs ignore this option. |
 | `--reprocess` | Re-evaluate files already inside `Photos\`, `Videos\`, and `Other\` (ignored by default). Files whose correct folder has changed — a fixed date, or a photo that landed in `Other\` — are moved to the right place; files already in the right place are left untouched. The organized folders are always scanned fully, even without `--recurse`. |
 | `--batch-size N` | Target N files during organizing. A group that won't fit waits for the next batch, unless it is the first group. A photo and sidecar move together even with `--batch-size 1`. Files already in place use no slots during `--reprocess`. Repeat the command when the CLI reports more files. Cleanup and duplicate detection still run across the library. |
@@ -92,7 +97,9 @@ by the app. Preview the undo by adding `--dry-run`.
 photoorganizer undo "C:\path\to\.photoorganizer\manifest-20260723-142927-1b85928b89a94fd79164840cef733409.csv"
 ```
 
-Undo works backward through the rows and recreates removed directories.
+Undo checks the CSV header, record structure and absolute paths before moving
+anything. It works backward through the recorded changes and recreates removed
+directories. A `rollback` row cancels a move the app already reversed.
 If an original path is occupied or a moved file is missing, undo skips that
 action and earlier moves that depend on it. Independent actions continue.
 Only use manifests you trust. Undo checks paths and cannot tell whether someone
@@ -132,8 +139,8 @@ for every file. The log now makes that visible instead of silent.
 
 ## Stopping a run
 
-Press `Ctrl+C` once to cancel gracefully. Completed changes stay in place and
-can be reversed using the manifest. A second `Ctrl+C` forces the process to
+Press `Ctrl+C` once to cancel after active companion groups finish. Completed
+changes stay in place and can be reversed using the manifest. A second `Ctrl+C` forces the process to
 exit, which can interrupt a move before the app records it.
 
 The CLI returns `0` on success, `1` for a failed run, partial failure or skipped

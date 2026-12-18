@@ -4,7 +4,7 @@ public sealed class PhysicalFileSystem : IFileSystem
 {
 	// Include hidden/system files and cloud placeholders (which carry the reparse
 	// attribute); skip nothing at the entry level and tolerate inaccessible folders.
-	private static readonly EnumerationOptions Flat = new()
+	private static readonly EnumerationOptions _flat = new()
 	{
 		IgnoreInaccessible = true,
 		AttributesToSkip = FileAttributes.None,
@@ -13,7 +13,7 @@ public sealed class PhysicalFileSystem : IFileSystem
 	public IEnumerable<string> EnumerateFiles(string root, bool recurse)
 	{
 		EnsureSafeDirectory(root);
-		foreach (var file in Directory.EnumerateFiles(root, "*", Flat))
+		foreach (var file in Directory.EnumerateFiles(root, "*", _flat))
 		{
 			yield return file;
 		}
@@ -25,7 +25,7 @@ public sealed class PhysicalFileSystem : IFileSystem
 
 		foreach (var directory in EnumerateDirectories(root, true))
 		{
-			foreach (var file in Directory.EnumerateFiles(directory, "*", Flat))
+			foreach (var file in Directory.EnumerateFiles(directory, "*", _flat))
 			{
 				yield return file;
 			}
@@ -43,7 +43,7 @@ public sealed class PhysicalFileSystem : IFileSystem
 		{
 			var current = pending.Dequeue();
 
-			foreach (var directory in Directory.EnumerateDirectories(current, "*", Flat))
+			foreach (var directory in Directory.EnumerateDirectories(current, "*", _flat))
 			{
 				var isLink = IsReparsePoint(directory);
 				if (!isLink || includeLinks)

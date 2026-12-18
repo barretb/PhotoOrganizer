@@ -17,18 +17,26 @@ public sealed class UndoService(IFileSystem fileSystem)
 		var blocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		var preview = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
 
-		foreach (var entry in entries.Reverse())
+		foreach (var recorded in entries.Reverse())
 		{
 			cancellationToken.ThrowIfCancellationRequested();
+			var entry = recorded;
 			processed++;
 			onProgress?.Invoke(new ProgressUpdate(ProgressPhase.MovingFiles, processed, entries.Count, entry.Source));
 
 			try
 			{
+				// Compare canonical paths so equivalent separators and dot segments
+				// cannot hide a dependency between a move and its duplicate rename.
+				entry = entry with
+				{
+					Source = CanonicalPath(entry.Source),
+					Destination = entry.Destination is null ? null : CanonicalPath(entry.Destination),
+				};
 				results.Add(entry.Action switch
 				{
 					Manifest.MoveAction or Manifest.DupeAction => UndoMove(entry, dryRun, blocked, preview),
-					Manifest.RemoveDirectoryAction => UndoRemovedDirectory(entry, dryRun),
+					Manifest.RemoveDirectoryAction => UndoRemovedDirectory(entry, dryRun, preview),
 					_ => new UndoResult(entry, Success: false, $"Unknown action '{entry.Action}'"),
 				});
 			}
@@ -47,16 +55,21 @@ public sealed class UndoService(IFileSystem fileSystem)
 		return results;
 	}
 
+	private static string CanonicalPath(string path)
+	{
+		if (!Path.IsPathFullyQualified(path))
+		{
+			throw new FormatException("Manifest paths must be absolute");
+		}
+
+		return Path.GetFullPath(path);
+	}
+
 	private UndoResult UndoMove(ManifestEntry entry, bool dryRun, HashSet<string> blocked, Dictionary<string, bool> preview)
 	{
 		if (entry.Destination is null)
 		{
 			return new UndoResult(entry, Success: false, "Manifest entry has no destination");
-		}
-
-		if (!Path.IsPathFullyQualified(entry.Source) || !Path.IsPathFullyQualified(entry.Destination))
-		{
-			return new UndoResult(entry, Success: false, "Manifest paths must be absolute");
 		}
 
 		if (blocked.Contains(entry.Destination))
@@ -92,11 +105,15 @@ public sealed class UndoService(IFileSystem fileSystem)
 		return new UndoResult(entry, Success: true);
 	}
 
-	private UndoResult UndoRemovedDirectory(ManifestEntry entry, bool dryRun)
+	private UndoResult UndoRemovedDirectory(ManifestEntry entry, bool dryRun, Dictionary<string, bool> preview)
 	{
-		if (!Path.IsPathFullyQualified(entry.Source))
+		// A duplicate rename can reuse a directory name after cleanup. In a
+		// preview its reverse move already freed the path, but the file is still on disk.
+		if (preview.TryGetValue(entry.Source, out var occupied))
 		{
-			return new UndoResult(entry, Success: false, "Manifest paths must be absolute");
+			return occupied
+				? new UndoResult(entry, Success: false, "Directory location is occupied by a file")
+				: new UndoResult(entry, Success: true);
 		}
 
 		_fileSystem.EnsureSafeDirectory(entry.Source);

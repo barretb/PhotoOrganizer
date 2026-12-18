@@ -5,7 +5,7 @@ namespace PhotoOrganizer.Core.Tests;
 
 public class ProgressReporting_Tests
 {
-	private const string Source = @"C:\src";
+	private const string _source = @"C:\src";
 
 	private readonly IFileSystem _fileSystem = Substitute.For<IFileSystem>();
 	private readonly IMetadataReader _reader = Substitute.For<IMetadataReader>();
@@ -23,11 +23,11 @@ public class ProgressReporting_Tests
 	[Fact]
 	public void OrganizeReportsAllPhases_GivenFilesToMove()
 	{
-		_fileSystem.EnumerateFiles(Source, false).Returns([@"C:\src\a.jpg", @"C:\src\b.jpg"]);
+		_fileSystem.EnumerateFiles(_source, false).Returns([@"C:\src\a.jpg", @"C:\src\b.jpg"]);
 		_reader.Read(Arg.Any<string>(), MediaCategory.Photo).Returns(new MediaMetadata(new DateTime(2021, 5, 10), null, null, null));
 
 		new OrganizeService(_fileSystem, _reader)
-			.Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), Collect, CancellationToken.None);
+			.Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), Collect, CancellationToken.None);
 
 		_updates.Count(u => u.Phase == ProgressPhase.Enumerating).ShouldBe(2);
 		_updates.Count(u => u.Phase == ProgressPhase.ReadingMetadata).ShouldBe(2);
@@ -39,11 +39,11 @@ public class ProgressReporting_Tests
 	[Fact]
 	public void OrganizeSkipsMovePhase_GivenDryRun()
 	{
-		_fileSystem.EnumerateFiles(Source, false).Returns([@"C:\src\a.jpg"]);
+		_fileSystem.EnumerateFiles(_source, false).Returns([@"C:\src\a.jpg"]);
 		_reader.Read(@"C:\src\a.jpg", MediaCategory.Photo).Returns(new MediaMetadata(new DateTime(2021, 5, 10), null, null, null));
 
 		new OrganizeService(_fileSystem, _reader)
-			.Organize(new OrganizeOptions(Source, Recurse: false, DryRun: true), Collect, CancellationToken.None);
+			.Organize(new OrganizeOptions(_source, Recurse: false, DryRun: true), Collect, CancellationToken.None);
 
 		_updates.ShouldNotContain(u => u.Phase == ProgressPhase.MovingFiles);
 	}
@@ -51,10 +51,10 @@ public class ProgressReporting_Tests
 	[Fact]
 	public void OrganizeReportsSlowFileWarning_GivenZeroThreshold()
 	{
-		_fileSystem.EnumerateFiles(Source, false).Returns([@"C:\src\a.jpg"]);
+		_fileSystem.EnumerateFiles(_source, false).Returns([@"C:\src\a.jpg"]);
 		_reader.Read(@"C:\src\a.jpg", MediaCategory.Photo).Returns(new MediaMetadata(new DateTime(2021, 5, 10), null, null, null));
 
-		var options = new OrganizeOptions(Source, Recurse: false, DryRun: true, SlowFileThreshold: TimeSpan.Zero);
+		var options = new OrganizeOptions(_source, Recurse: false, DryRun: true, SlowFileThreshold: TimeSpan.Zero);
 		new OrganizeService(_fileSystem, _reader).Organize(options, Collect, CancellationToken.None);
 
 		_updates.ShouldContain(u => u.Warning != null && u.Warning.Contains(@"C:\src\a.jpg"));
@@ -69,7 +69,7 @@ public class ProgressReporting_Tests
 		_fileSystem.GetFileSize(@"C:\src\Photos\b.jpg").Returns(2000);
 
 		new DuplicateFinder(_fileSystem, _reader)
-			.FlagDuplicates(Source, dryRun: false, [], null, null, Collect, CancellationToken.None);
+			.FlagDuplicates(_source, dryRun: false, [], null, null, Collect, CancellationToken.None);
 
 		_updates.Count(u => u.Phase == ProgressPhase.CollectingFileSizes).ShouldBe(2);
 		_updates.ShouldNotContain(u => u.Phase == ProgressPhase.ReadingMetadata);
@@ -78,11 +78,11 @@ public class ProgressReporting_Tests
 	[Fact]
 	public void CleanerReportsDirectoryProgress()
 	{
-		_fileSystem.EnumerateDirectories(Source, true).Returns([@"C:\src\empty"]);
+		_fileSystem.EnumerateDirectories(_source, true).Returns([@"C:\src\empty"]);
 		_fileSystem.EnumerateFiles(@"C:\src\empty", false).Returns([]);
 		_fileSystem.EnumerateDirectories(@"C:\src\empty", false).Returns([]);
 
-		new EmptyDirectoryCleaner(_fileSystem).RemoveEmptyDirectories(Source, Collect, CancellationToken.None);
+		new EmptyDirectoryCleaner(_fileSystem).RemoveEmptyDirectories(_source, Collect, CancellationToken.None);
 
 		_updates.Single(u => u.Phase == ProgressPhase.ScanningDirectories).Total.ShouldBe(1);
 	}

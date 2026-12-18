@@ -6,7 +6,7 @@ namespace PhotoOrganizer.Core.Tests;
 
 public class OrganizeService_Organize_Tests
 {
-	private const string Source = @"C:\src";
+	private const string _source = @"C:\src";
 
 	private readonly IFileSystem _fileSystem = Substitute.For<IFileSystem>();
 	private readonly IMetadataReader _reader = Substitute.For<IMetadataReader>();
@@ -22,8 +22,8 @@ public class OrganizeService_Organize_Tests
 	/// </summary>
 	private void SetupFiles(bool recurse, params string[] files)
 	{
-		var topLevel = files.Where(f => Path.GetDirectoryName(f) == Source).ToArray();
-		_fileSystem.EnumerateFiles(Source, false).Returns(topLevel);
+		var topLevel = files.Where(f => Path.GetDirectoryName(f) == _source).ToArray();
+		_fileSystem.EnumerateFiles(_source, false).Returns(topLevel);
 
 		if (!recurse)
 		{
@@ -31,11 +31,11 @@ public class OrganizeService_Organize_Tests
 		}
 
 		var byTopDirectory = files
-			.Where(f => Path.GetDirectoryName(f) != Source)
+			.Where(f => Path.GetDirectoryName(f) != _source)
 			.GroupBy(GetTopLevelDirectory)
 			.ToList();
 
-		_fileSystem.EnumerateDirectories(Source, false).Returns(byTopDirectory.Select(g => g.Key).ToArray());
+		_fileSystem.EnumerateDirectories(_source, false).Returns(byTopDirectory.Select(g => g.Key).ToArray());
 
 		foreach (var group in byTopDirectory)
 		{
@@ -45,8 +45,8 @@ public class OrganizeService_Organize_Tests
 
 	private static string GetTopLevelDirectory(string file)
 	{
-		var relative = file.Substring(Source.Length + 1);
-		return Path.Combine(Source, relative.Split(Path.DirectorySeparatorChar)[0]);
+		var relative = file.Substring(_source.Length + 1);
+		return Path.Combine(_source, relative.Split(Path.DirectorySeparatorChar)[0]);
 	}
 
 	private void SetupTakenAt(string path, MediaCategory category, DateTime takenAt)
@@ -60,7 +60,7 @@ public class OrganizeService_Organize_Tests
 		SetupFiles(false, @"C:\src\a.jpg");
 		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
 
-		var results = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None).Actions;
+		var results = CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, CancellationToken.None).Actions;
 
 		results.Single().ShouldBe(new FileAction(@"C:\src\a.jpg", @"C:\src\Photos\2021\05\a.jpg", FileActionType.Moved, MediaCategory.Photo));
 		_fileSystem.Received().CreateDirectory(@"C:\src\Photos\2021\05");
@@ -73,7 +73,7 @@ public class OrganizeService_Organize_Tests
 		SetupFiles(false, @"C:\src\clip.mp4");
 		SetupTakenAt(@"C:\src\clip.mp4", MediaCategory.Video, new DateTime(2019, 12, 31));
 
-		var results = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None).Actions;
+		var results = CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, CancellationToken.None).Actions;
 
 		results.Single().DestinationPath.ShouldBe(@"C:\src\Videos\2019\12\clip.mp4");
 		_fileSystem.Received().MoveFile(@"C:\src\clip.mp4", @"C:\src\Videos\2019\12\clip.mp4");
@@ -84,7 +84,7 @@ public class OrganizeService_Organize_Tests
 	{
 		SetupFiles(false, @"C:\src\notes.txt");
 
-		var results = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None).Actions;
+		var results = CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, CancellationToken.None).Actions;
 
 		results.Single().ShouldBe(new FileAction(@"C:\src\notes.txt", @"C:\src\Other\notes.txt", FileActionType.Moved, MediaCategory.Unknown));
 		_fileSystem.Received().MoveFile(@"C:\src\notes.txt", @"C:\src\Other\notes.txt");
@@ -94,13 +94,13 @@ public class OrganizeService_Organize_Tests
 	[Fact]
 	public void DoesNotEnumerateOutputFolders_GivenRecurse()
 	{
-		_fileSystem.EnumerateFiles(Source, false).Returns([]);
-		_fileSystem.EnumerateDirectories(Source, false).Returns(
+		_fileSystem.EnumerateFiles(_source, false).Returns([]);
+		_fileSystem.EnumerateDirectories(_source, false).Returns(
 			[@"C:\src\Photos", @"C:\src\Videos", @"C:\src\Other", @"C:\src\sub"]);
 		_fileSystem.EnumerateFiles(@"C:\src\sub", true).Returns([@"C:\src\sub\a.jpg"]);
 		SetupTakenAt(@"C:\src\sub\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
 
-		var results = CreateSut().Organize(new OrganizeOptions(Source, Recurse: true, DryRun: false), null, CancellationToken.None).Actions;
+		var results = CreateSut().Organize(new OrganizeOptions(_source, Recurse: true, DryRun: false), null, CancellationToken.None).Actions;
 
 		results.Single().SourcePath.ShouldBe(@"C:\src\sub\a.jpg");
 		_fileSystem.DidNotReceive().EnumerateFiles(@"C:\src\Photos", true);
@@ -111,9 +111,9 @@ public class OrganizeService_Organize_Tests
 	[Fact]
 	public void SkipsFile_GivenEnumerationStillYieldsAnOutputFile()
 	{
-		_fileSystem.EnumerateFiles(Source, false).Returns([@"C:\src\Photos\2020\01\x.jpg"]);
+		_fileSystem.EnumerateFiles(_source, false).Returns([@"C:\src\Photos\2020\01\x.jpg"]);
 
-		var results = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None).Actions;
+		var results = CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, CancellationToken.None).Actions;
 
 		results.Single().Type.ShouldBe(FileActionType.Skipped);
 		_fileSystem.DidNotReceiveWithAnyArgs().MoveFile(default!, default!);
@@ -126,7 +126,7 @@ public class OrganizeService_Organize_Tests
 		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
 		_fileSystem.FileExists(@"C:\src\Photos\2021\05\a.jpg").Returns(true);
 
-		var results = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None).Actions;
+		var results = CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, CancellationToken.None).Actions;
 
 		results.Single().Type.ShouldBe(FileActionType.MovedRenamed);
 		_fileSystem.Received().MoveFile(@"C:\src\a.jpg", @"C:\src\Photos\2021\05\a-2.jpg");
@@ -139,7 +139,7 @@ public class OrganizeService_Organize_Tests
 		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
 		SetupTakenAt(@"C:\src\sub\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 11));
 
-		var results = CreateSut().Organize(new OrganizeOptions(Source, Recurse: true, DryRun: true), null, CancellationToken.None).Actions;
+		var results = CreateSut().Organize(new OrganizeOptions(_source, Recurse: true, DryRun: true), null, CancellationToken.None).Actions;
 
 		results[0].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.jpg");
 		results[1].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a-2.jpg");
@@ -151,7 +151,7 @@ public class OrganizeService_Organize_Tests
 	public void AssignsSuffixesInEnumerationOrder_GivenParallelProcessing()
 	{
 		var files = Enumerable.Range(1, 8)
-			.Select(i => Path.Combine(Source, $"sub{i}", "a.jpg"))
+			.Select(i => Path.Combine(_source, $"sub{i}", "a.jpg"))
 			.ToArray();
 		SetupFiles(true, files);
 
@@ -160,7 +160,7 @@ public class OrganizeService_Organize_Tests
 			SetupTakenAt(file, MediaCategory.Photo, new DateTime(2021, 5, 10));
 		}
 
-		var results = CreateSut().Organize(new OrganizeOptions(Source, Recurse: true, DryRun: true), null, CancellationToken.None).Actions;
+		var results = CreateSut().Organize(new OrganizeOptions(_source, Recurse: true, DryRun: true), null, CancellationToken.None).Actions;
 
 		results[0].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.jpg");
 
@@ -179,7 +179,7 @@ public class OrganizeService_Organize_Tests
 		_fileSystem.GetCreationTime(@"C:\src\a.jpg").Returns(new DateTime(2015, 3, 1));
 		_fileSystem.GetLastWriteTime(@"C:\src\a.jpg").Returns(new DateTime(2016, 4, 1));
 
-		var results = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None).Actions;
+		var results = CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, CancellationToken.None).Actions;
 
 		results.Single().DestinationPath.ShouldBe(@"C:\src\Photos\2015\03\a.jpg");
 	}
@@ -193,7 +193,7 @@ public class OrganizeService_Organize_Tests
 		_fileSystem.When(f => f.MoveFile(@"C:\src\a.jpg", Arg.Any<string>()))
 			.Throw(new IOException("locked"));
 
-		var results = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None).Actions;
+		var results = CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, CancellationToken.None).Actions;
 
 		results[0].Type.ShouldBe(FileActionType.Failed);
 		results[0].Error.ShouldNotBeNull();
@@ -203,12 +203,12 @@ public class OrganizeService_Organize_Tests
 	[Fact]
 	public void MovesOrganizedFileToCorrectDatedFolder_GivenReprocess()
 	{
-		_fileSystem.EnumerateFiles(Source, false).Returns([]);
+		_fileSystem.EnumerateFiles(_source, false).Returns([]);
 		_fileSystem.DirectoryExists(@"C:\src\Photos").Returns(true);
 		_fileSystem.EnumerateFiles(@"C:\src\Photos", true).Returns([@"C:\src\Photos\2020\01\a.jpg"]);
 		SetupTakenAt(@"C:\src\Photos\2020\01\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
 
-		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, ReprocessOrganized: true);
+		var options = new OrganizeOptions(_source, Recurse: false, DryRun: false, ReprocessOrganized: true);
 		var results = CreateSut().Organize(options, null, CancellationToken.None).Actions;
 
 		results.Single().DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.jpg");
@@ -218,13 +218,13 @@ public class OrganizeService_Organize_Tests
 	[Fact]
 	public void SkipsOrganizedFile_GivenAlreadyInCorrectFolder_WhenReprocessing()
 	{
-		_fileSystem.EnumerateFiles(Source, false).Returns([]);
+		_fileSystem.EnumerateFiles(_source, false).Returns([]);
 		_fileSystem.DirectoryExists(@"C:\src\Photos").Returns(true);
 		_fileSystem.EnumerateFiles(@"C:\src\Photos", true).Returns([@"C:\src\Photos\2021\05\a.jpg"]);
 		_fileSystem.FileExists(@"C:\src\Photos\2021\05\a.jpg").Returns(true);
 		SetupTakenAt(@"C:\src\Photos\2021\05\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
 
-		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, ReprocessOrganized: true);
+		var options = new OrganizeOptions(_source, Recurse: false, DryRun: false, ReprocessOrganized: true);
 		var results = CreateSut().Organize(options, null, CancellationToken.None).Actions;
 
 		results.Single().Type.ShouldBe(FileActionType.Skipped);
@@ -234,12 +234,12 @@ public class OrganizeService_Organize_Tests
 	[Fact]
 	public void MovesMisfiledFileFromOtherToPhotos_GivenReprocess()
 	{
-		_fileSystem.EnumerateFiles(Source, false).Returns([]);
+		_fileSystem.EnumerateFiles(_source, false).Returns([]);
 		_fileSystem.DirectoryExists(@"C:\src\Other").Returns(true);
 		_fileSystem.EnumerateFiles(@"C:\src\Other", true).Returns([@"C:\src\Other\pic.jpg"]);
 		SetupTakenAt(@"C:\src\Other\pic.jpg", MediaCategory.Photo, new DateTime(2019, 3, 2));
 
-		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, ReprocessOrganized: true);
+		var options = new OrganizeOptions(_source, Recurse: false, DryRun: false, ReprocessOrganized: true);
 		var results = CreateSut().Organize(options, null, CancellationToken.None).Actions;
 
 		results.Single().DestinationPath.ShouldBe(@"C:\src\Photos\2019\03\pic.jpg");
@@ -248,10 +248,10 @@ public class OrganizeService_Organize_Tests
 	[Fact]
 	public void DoesNotEnumerateOutputFolders_GivenReprocessNotRequested()
 	{
-		_fileSystem.EnumerateFiles(Source, false).Returns([]);
+		_fileSystem.EnumerateFiles(_source, false).Returns([]);
 		_fileSystem.DirectoryExists(@"C:\src\Photos").Returns(true);
 
-		CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+		CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, CancellationToken.None);
 
 		_fileSystem.DidNotReceive().EnumerateFiles(@"C:\src\Photos", true);
 	}
@@ -263,7 +263,7 @@ public class OrganizeService_Organize_Tests
 		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 1, 1));
 		SetupTakenAt(@"C:\src\b.jpg", MediaCategory.Photo, new DateTime(2021, 1, 1));
 
-		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, BatchSize: 2);
+		var options = new OrganizeOptions(_source, Recurse: false, DryRun: false, BatchSize: 2);
 		var result = CreateSut().Organize(options, null, CancellationToken.None);
 
 		result.BatchLimitReached.ShouldBeTrue();
@@ -279,7 +279,7 @@ public class OrganizeService_Organize_Tests
 		SetupFiles(false, @"C:\src\a.jpg");
 		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 1, 1));
 
-		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, BatchSize: 5);
+		var options = new OrganizeOptions(_source, Recurse: false, DryRun: false, BatchSize: 5);
 		var result = CreateSut().Organize(options, null, CancellationToken.None);
 
 		result.BatchLimitReached.ShouldBeFalse();
@@ -293,7 +293,7 @@ public class OrganizeService_Organize_Tests
 		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 1, 1));
 		SetupTakenAt(@"C:\src\b.jpg", MediaCategory.Photo, new DateTime(2021, 1, 1));
 
-		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, BatchSize: 2);
+		var options = new OrganizeOptions(_source, Recurse: false, DryRun: false, BatchSize: 2);
 		var result = CreateSut().Organize(options, null, CancellationToken.None);
 
 		result.BatchLimitReached.ShouldBeFalse();
@@ -307,7 +307,7 @@ public class OrganizeService_Organize_Tests
 		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 1, 1));
 		SetupTakenAt(@"C:\src\b.jpg", MediaCategory.Photo, new DateTime(2021, 1, 1));
 
-		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, BatchSize: 2, ExcludePatterns: ["*.tmp"]);
+		var options = new OrganizeOptions(_source, Recurse: false, DryRun: false, BatchSize: 2, ExcludePatterns: ["*.tmp"]);
 		var result = CreateSut().Organize(options, null, CancellationToken.None);
 
 		result.ExcludedCount.ShouldBe(1);
@@ -317,12 +317,26 @@ public class OrganizeService_Organize_Tests
 	}
 
 	[Fact]
+	public void SizeReadFailureLeavesPairInPlaceAndContinues()
+	{
+		SetupFiles(false, @"C:\src\a.jpg", @"C:\src\a.xmp", @"C:\src\b.txt");
+		_fileSystem.GetFileSize(Arg.Any<string>()).Returns(1000);
+		_fileSystem.GetFileSize(@"C:\src\a.xmp").Throws(new IOException("locked"));
+		var options = new OrganizeOptions(_source, false, false, MinFileSizeBytes: 100);
+
+		var result = CreateSut().Organize(options, null, CancellationToken.None);
+
+		result.Actions.Select(a => a.Type).ShouldBe([FileActionType.Failed, FileActionType.Failed, FileActionType.Moved]);
+		_fileSystem.Received(1).MoveFile(Arg.Any<string>(), Arg.Any<string>());
+	}
+
+	[Fact]
 	public void ExcludesSmallFiles_GivenMinFileSize()
 	{
 		SetupFiles(false, @"C:\src\tiny.jpg");
 		_fileSystem.GetFileSize(@"C:\src\tiny.jpg").Returns(100);
 
-		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, MinFileSizeBytes: 1024);
+		var options = new OrganizeOptions(_source, Recurse: false, DryRun: false, MinFileSizeBytes: 1024);
 		var result = CreateSut().Organize(options, null, CancellationToken.None);
 
 		result.ExcludedCount.ShouldBe(1);
@@ -335,7 +349,7 @@ public class OrganizeService_Organize_Tests
 		SetupFiles(false, @"C:\src\a.jpg", @"C:\src\a.xmp");
 		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
 
-		var result = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+		var result = CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, CancellationToken.None);
 
 		result.Actions[1].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.xmp");
 		result.Actions[1].Category.ShouldBe(MediaCategory.Unknown);
@@ -348,7 +362,7 @@ public class OrganizeService_Organize_Tests
 		SetupTakenAt(@"C:\src\a.heic", MediaCategory.Photo, new DateTime(2021, 5, 10));
 		SetupTakenAt(@"C:\src\a.mov", MediaCategory.Video, new DateTime(2021, 5, 11));
 
-		var result = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+		var result = CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, CancellationToken.None);
 
 		result.Actions[0].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.heic");
 		result.Actions[1].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.mov");
@@ -363,7 +377,7 @@ public class OrganizeService_Organize_Tests
 		_fileSystem.GetLastWriteTime(@"C:\src\a.cr2").Returns(new DateTime(2015, 1, 1));
 		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
 
-		var result = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+		var result = CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, CancellationToken.None);
 
 		result.Actions[0].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.cr2");
 		result.Actions[1].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a.jpg");
@@ -376,7 +390,7 @@ public class OrganizeService_Organize_Tests
 		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
 		_fileSystem.FileExists(@"C:\src\Photos\2021\05\a.jpg").Returns(true);
 
-		var result = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+		var result = CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, CancellationToken.None);
 
 		result.Actions[0].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a-2.jpg");
 		result.Actions[1].DestinationPath.ShouldBe(@"C:\src\Photos\2021\05\a-2.xmp");
@@ -388,7 +402,7 @@ public class OrganizeService_Organize_Tests
 		SetupFiles(false, @"C:\src\a.jpg", @"C:\src\a.txt");
 		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
 
-		var result = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+		var result = CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, CancellationToken.None);
 
 		result.Actions[1].DestinationPath.ShouldBe(@"C:\src\Other\a.txt");
 	}
@@ -396,10 +410,10 @@ public class OrganizeService_Organize_Tests
 	[Fact]
 	public void DoesNotEnumerateDuplicatesOrStateFolders_GivenRecurse()
 	{
-		_fileSystem.EnumerateFiles(Source, false).Returns([]);
-		_fileSystem.EnumerateDirectories(Source, false).Returns([@"C:\src\Duplicates", @"C:\src\.photoorganizer"]);
+		_fileSystem.EnumerateFiles(_source, false).Returns([]);
+		_fileSystem.EnumerateDirectories(_source, false).Returns([@"C:\src\Duplicates", @"C:\src\.photoorganizer"]);
 
-		CreateSut().Organize(new OrganizeOptions(Source, Recurse: true, DryRun: false), null, CancellationToken.None);
+		CreateSut().Organize(new OrganizeOptions(_source, Recurse: true, DryRun: false), null, CancellationToken.None);
 
 		_fileSystem.DidNotReceive().EnumerateFiles(@"C:\src\Duplicates", true);
 		_fileSystem.DidNotReceive().EnumerateFiles(@"C:\src\.photoorganizer", true);
@@ -413,20 +427,21 @@ public class OrganizeService_Organize_Tests
 		cancellation.Cancel();
 
 		Should.Throw<OperationCanceledException>(() =>
-			CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, cancellation.Token));
+			CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, cancellation.Token));
 	}
 
 	[Fact]
-	public void ProcessesCompanionsIndependently_GivenPrimaryFails()
+	public void KeepsCompanionsInPlace_GivenPrimaryFails()
 	{
 		SetupFiles(false, @"C:\src\a.jpg", @"C:\src\a.xmp");
 		_reader.Read(@"C:\src\a.jpg", MediaCategory.Photo).Returns(MediaMetadata.Empty);
 		_fileSystem.GetCreationTime(@"C:\src\a.jpg").Returns(_ => throw new IOException("unreadable"));
 
-		var result = CreateSut().Organize(new OrganizeOptions(Source, Recurse: false, DryRun: false), null, CancellationToken.None);
+		var result = CreateSut().Organize(new OrganizeOptions(_source, Recurse: false, DryRun: false), null, CancellationToken.None);
 
 		result.Actions[0].Type.ShouldBe(FileActionType.Failed);
-		result.Actions[1].DestinationPath.ShouldBe(@"C:\src\Other\a.xmp");
+		result.Actions[1].Type.ShouldBe(FileActionType.Failed);
+		_fileSystem.DidNotReceiveWithAnyArgs().MoveFile(default!, default!);
 	}
 
 	[Fact]
@@ -435,7 +450,7 @@ public class OrganizeService_Organize_Tests
 		SetupFiles(false, @"C:\src\a.jpg", @"C:\src\b.txt");
 		SetupTakenAt(@"C:\src\a.jpg", MediaCategory.Photo, new DateTime(2021, 5, 10));
 
-		var options = new OrganizeOptions(Source, Recurse: false, DryRun: false, MaxDegreeOfParallelism: 1);
+		var options = new OrganizeOptions(_source, Recurse: false, DryRun: false, MaxDegreeOfParallelism: 1);
 		var results = CreateSut().Organize(options, null, CancellationToken.None).Actions;
 
 		results.Count.ShouldBe(2);

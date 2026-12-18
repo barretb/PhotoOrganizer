@@ -59,6 +59,11 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 
 		public override ValidationResult Validate()
 		{
+			if (DupeFolder && !FindDupes)
+			{
+				return ValidationResult.Error("--dupe-folder requires --find-dupes.");
+			}
+
 			if (Threads is < 1)
 			{
 				return ValidationResult.Error("--threads must be at least 1.");
@@ -127,7 +132,7 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 				var cleaner = new EmptyDirectoryCleaner(fileSystem, filter, manifest);
 				var removedDirectories = RunCleanupPass(settings, source, cleaner, organizeResults, logger, cancellation.Token);
 				var finder = new DuplicateFinder(fileSystem, reader, filter, manifest);
-				var dupeResults = RunDuplicatePass(settings, source, finder, organizeResults, logger, cancellation.Token);
+				var dupeResults = RunDuplicatePass(settings, source, finder, organizeResults, removedDirectories, logger, cancellation.Token);
 				logger.Finish();
 
 				RenderPlannedActions(settings, organizeResults, dupeResults, removedDirectories, log);
@@ -192,7 +197,8 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 
 	private static IReadOnlyList<FileAction> RunDuplicatePass(
 		Settings settings, string source, DuplicateFinder finder,
-		IReadOnlyList<FileAction> organizeResults, ProgressLogger logger, CancellationToken cancellationToken)
+		IReadOnlyList<FileAction> organizeResults, IReadOnlyList<string> removedDirectories,
+		ProgressLogger logger, CancellationToken cancellationToken)
 	{
 		if (!settings.FindDupes)
 		{
@@ -206,7 +212,8 @@ public sealed class OrganizeCommand : Command<OrganizeCommand.Settings>
 			settings.Threads,
 			settings.DupeFolder ? Path.Combine(source, OrganizeService.DuplicatesFolderName) : null,
 			logger.Report,
-			cancellationToken);
+			cancellationToken,
+			removedDirectories);
 	}
 
 	private static void RenderPlannedActions(

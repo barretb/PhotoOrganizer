@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using PhotoOrganizer.Core;
 using Shouldly;
@@ -309,6 +310,133 @@ public sealed class LibraryTests : IDisposable
 		await Run(1, "undo", manifest);
 		Directory.GetFileSystemEntries(outside).ShouldBeEmpty();
 		File.Exists(moved).ShouldBeTrue();
+	}
+
+	[Fact]
+	public async Task SeparateAlbumsCannotCreateFalseCompanions()
+	{
+		var existing = Write("Photos/2023/06/IMG_20230611.cr2", "other camera");
+		Write("A/IMG_20230611.jpg");
+		Write("A/IMG_20230611.xmp");
+		Write("B/IMG_20230611.png");
+
+		await Run(0, Root, "-r");
+		var folder = Path.GetDirectoryName(existing)!;
+		var photo = Directory.GetFiles(folder, "*.jpg").Single();
+		var png = Directory.GetFiles(folder, "*.png").Single();
+		File.Exists(Path.ChangeExtension(photo, ".xmp")).ShouldBeTrue();
+		new[] { existing, photo, png }.Select(Path.GetFileNameWithoutExtension).Distinct().Count().ShouldBe(3);
+	}
+
+	[Fact]
+	public async Task PreviewAndUndoAllowADuplicateToReuseACleanedDirectoryName()
+	{
+		File.SetLastWriteTime(Write("Photos/keeper.jpg"), new DateTime(2000, 1, 1));
+		var original = Write("Photos/copy.jpg");
+		var reused = Directory.CreateDirectory(Path.Combine(Root, "Photos/copy-dupe.jpg")).FullName;
+		var output = await Run(0, Root, "--remove-empty", "--find-dupes", "--dry-run");
+		output.ReplaceLineEndings("").ShouldNotContain("copy-dupe-2.jpg");
+		await Run(0, Root, "--remove-empty", "--find-dupes");
+		File.Exists(reused).ShouldBeTrue();
+		var manifest = Directory.GetFiles(State).Single();
+		await Run(0, "undo", manifest, "--dry-run");
+		await Run(0, "undo", manifest);
+		Directory.Exists(reused).ShouldBeTrue();
+		File.Exists(original).ShouldBeTrue();
+	}
+
+	[Fact]
+	public async Task DuplicateRenameAvoidsUnrelatedSidecar()
+	{
+		File.SetLastWriteTime(Write("Photos/keeper.jpg"), new DateTime(2000, 1, 1));
+		Write("Photos/copy.jpg");
+		Write("Photos/copy-dupe.xmp");
+		var preview = await Run(0, Root, "--find-dupes", "--dry-run");
+		preview.ReplaceLineEndings("").ShouldContain("copy-dupe-2.jpg");
+		await Run(0, Root, "--find-dupes");
+		File.Exists(Path.Combine(Root, "Photos/copy-dupe-2.jpg")).ShouldBeTrue();
+	}
+
+	[Fact]
+	public async Task LockedSidecarLeavesPairTogetherAndIndependentMovesUndoable()
+	{
+		var photo = Write("IMG_20230510.jpg");
+		var sidecar = Write("IMG_20230510.xmp");
+		var other = Write("notes.txt");
+		using var locked = File.Open(sidecar, FileMode.Open, FileAccess.Read, FileShare.None);
+		await Run(1, Root, "--threads", "1");
+		File.Exists(photo).ShouldBeTrue();
+		File.Exists(sidecar).ShouldBeTrue();
+		File.Exists(other).ShouldBeFalse();
+		var manifest = Directory.GetFiles(State).Single();
+		await Run(0, "undo", manifest);
+		File.Exists(other).ShouldBeTrue();
+		File.Exists(photo).ShouldBeTrue();
+	}
+
+	[Fact]
+	public void CooperativeCancelCannotSplitACompanionGroup()
+	{
+		Write("IMG_20230510.jpg");
+		Write("IMG_20230510.xmp");
+		Write("z.txt");
+		using var cancellation = new CancellationTokenSource();
+		using var manifest = new RunManifest(Root);
+		var service = new OrganizeService(new PhysicalFileSystem(), new MetadataReader(), manifest);
+		Should.Throw<OperationCanceledException>(() => service.Organize(new OrganizeOptions(Root, false, false, 1), update =>
+		{
+			if (update.Phase == ProgressPhase.MovingFiles && update.CurrentPath!.Contains("IMG_"))
+			{
+				cancellation.Cancel();
+			}
+		}, cancellation.Token));
+
+		ReadOpenManifest(manifest).Count(e => e.Source.Contains("IMG_")).ShouldBe(2);
+	}
+
+	[Theory]
+	[InlineData(0, "2023/05")]
+	[InlineData(3551234500L, "2016/07")]
+	public async Task MovieDateFallsBackToFilenameOnlyWhenCreationTimeIsUnset(long timestamp, string expectedMonth)
+	{
+		// Minimal ISO media container with a version-zero movie header.
+		var header = new byte[100];
+		BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(4), (uint)timestamp);
+		BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(12), 1000);
+		BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(16), 5000);
+		var path = Write("VID_20230510.mp4");
+		File.WriteAllBytes(path, [
+			0, 0, 0, 28, .. "ftypisom"u8, 0, 0, 0, 1, .. "isomiso2mp41"u8,
+			0, 0, 0, 116, .. "moov"u8, 0, 0, 0, 108, .. "mvhd"u8, .. header,
+		]);
+
+		await Run(0, Root);
+		File.Exists(Path.Combine(Root, "Videos", expectedMonth, Path.GetFileName(path))).ShouldBeTrue();
+	}
+
+	[Theory]
+	[InlineData("garbage")]
+	[InlineData("\"move\",\"C:\\test.jpg\"")]
+	[InlineData("\"rmdir\",\"C:\\test\",\"\",\"extra\"")]
+	[InlineData("\"unknown\",\"C:\\test\",\"\"")]
+	public async Task MalformedManifestFailsBeforeMovingAnything(string invalid)
+	{
+		var moved = Write("Photos/new.jpg");
+		var original = Path.Combine(Root, "old.jpg");
+		var valid = Manifest.Serialize([new("move", original, moved)]);
+		var manifest = Write("bad.csv", valid.Insert(valid.IndexOf('\n') + 1, invalid.Replace(@"C:\test", Path.Combine(Root, "test")) + "\n"));
+		await Run(1, "undo", manifest);
+		File.Exists(moved).ShouldBeTrue();
+		File.Exists(original).ShouldBeFalse();
+	}
+
+	[Fact]
+	public async Task InvalidOptionsDoNotStartOrganizing()
+	{
+		var original = Write("file.txt");
+		await Run(1, Root, "--batch-size", "0");
+		await Run(1, Root, "--dupe-folder");
+		File.Exists(original).ShouldBeTrue();
 	}
 
 	private string? _junction;

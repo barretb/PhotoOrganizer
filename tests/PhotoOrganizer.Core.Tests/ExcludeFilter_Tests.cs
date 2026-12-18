@@ -54,12 +54,12 @@ public class ExcludeFilter_Tests
 	}
 
 	[Fact]
-	public void DoesNotExclude_GivenSizeCannotBeRead()
+	public void ReportsFailure_GivenSizeCannotBeRead()
 	{
 		_fileSystem.GetFileSize(@"C:\src\gone.jpg").Returns(_ => throw new IOException("gone"));
 		var filter = new ExcludeFilter([], 10_240, _fileSystem);
 
-		filter.IsExcluded(@"C:\src\gone.jpg", @"C:\src").ShouldBeFalse();
+		Should.Throw<IOException>(() => filter.IsExcluded(@"C:\src\gone.jpg", @"C:\src"));
 	}
 
 	[Fact]

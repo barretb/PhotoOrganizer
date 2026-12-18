@@ -31,6 +31,11 @@ public sealed class UndoCommand : Command<UndoCommand.Settings>
 		try
 		{
 			entries = Manifest.Parse(File.ReadAllText(settings.ManifestPath));
+			if (entries.Any(e => !Path.IsPathFullyQualified(e.Source)
+				|| (e.Destination is { } path && !Path.IsPathFullyQualified(path))))
+			{
+				throw new FormatException("Manifest paths must be absolute.");
+			}
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
 		{

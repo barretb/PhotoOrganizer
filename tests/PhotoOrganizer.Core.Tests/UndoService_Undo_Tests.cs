@@ -49,6 +49,20 @@ public class UndoService_Undo_Tests
 	}
 
 	[Fact]
+	public void BlockedIntermediatePathStillBlocksAnEquivalentSpelling()
+	{
+		var first = new ManifestEntry("move", @"C:\src\before.jpg", @"C:\src\Photos\copy.jpg");
+		var second = new ManifestEntry("dupe", "C:/src/Photos/./copy.jpg", @"C:\src\Photos\copy-dupe.jpg");
+		_fileSystem.FileExists(Arg.Any<string>()).Returns(true);
+		_fileSystem.FileExists(first.Source).Returns(false);
+
+		var results = CreateSut().Undo([first, second], false, null, CancellationToken.None);
+
+		results.ShouldAllBe(r => !r.Success);
+		_fileSystem.DidNotReceiveWithAnyArgs().MoveFile(default!, default!);
+	}
+
+	[Fact]
 	public void RecreatesRemovedDirectory()
 	{
 		var entry = new ManifestEntry(Manifest.RemoveDirectoryAction, @"C:\src\emptied", null);

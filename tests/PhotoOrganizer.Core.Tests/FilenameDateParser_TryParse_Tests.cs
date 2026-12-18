@@ -25,6 +25,7 @@ public class FilenameDateParser_TryParse_Tests
 	}
 
 	[Theory]
+	[InlineData("IMG_20\u0661\u06620101")]
 	[InlineData("IMG_1234")]
 	[InlineData("holiday photo")]
 	[InlineData("12345678")]

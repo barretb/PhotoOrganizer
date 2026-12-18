@@ -28,6 +28,7 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 		// distinguish work from files already in place.
 		var excludeFilter = new ExcludeFilter(options.ExcludePatterns ?? [], options.MinFileSizeBytes, _fileSystem, options.ActiveLog);
 		var files = new List<string>();
+		var filterFailures = new Dictionary<string, Plan>(StringComparer.OrdinalIgnoreCase);
 		var batchLimitReached = false;
 		var excludedCount = 0;
 
@@ -35,10 +36,20 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 
-			if (excludeFilter.IsExcluded(file, options.SourcePath))
+			try
 			{
-				excludedCount++;
-				continue;
+				if (excludeFilter.IsExcluded(file, options.SourcePath))
+				{
+					excludedCount++;
+					continue;
+				}
+			}
+			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+			{
+				// Keep the failure in the group so a size error cannot split a pair.
+				var category = MediaClassifier.Classify(file);
+				var failure = new FileAction(file, null, FileActionType.Failed, category, $"Could not check file size. {ex.Message}");
+				filterFailures[file] = new Plan(file, category, null, failure, DateSource.FileSystem);
 			}
 
 			if (!options.ReprocessOrganized && options.BatchSize is { } limit && files.Count >= limit
@@ -80,7 +91,9 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 			item =>
 			{
 				var started = Stopwatch.GetTimestamp();
-				plans[item.index] = BuildPlan(item.path, photosRoot, videosRoot, otherRoot, options.ReprocessOrganized);
+				plans[item.index] = filterFailures.TryGetValue(item.path, out var failure)
+					? failure
+					: BuildPlan(item.path, photosRoot, videosRoot, otherRoot, options.ReprocessOrganized);
 				var elapsed = Stopwatch.GetElapsedTime(started);
 				var processed = Interlocked.Increment(ref metadataProcessed);
 
@@ -98,35 +111,33 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 		// Companion groups (RAW+JPEG, Live Photo pairs, sidecars) are planned together:
 		// the primary's final folder and base name dictate its companions' destinations.
 		var results = new FileAction[files.Count];
-		var plannedDestinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-		var moves = new List<(int Index, string SourcePath, string DestinationPath)>();
+		var names = new DestinationNames(_fileSystem);
+		var moves = new List<List<int>>();
+		var moveCount = 0;
 		var checkedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		var planningProgress = 0;
 		var accepted = new List<int>();
-
-		bool Occupied(string candidate, string source)
-		{
-			return !PathsEqual(candidate, source) && (plannedDestinations.Contains(candidate)
-				|| _fileSystem.FileExists(candidate) || _fileSystem.DirectoryExists(candidate));
-		}
 
 		foreach (var members in GroupFiles(files))
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 			var primary = members.Count == 1 ? members[0] : SelectPrimary(members, plans);
 			var desired = plans[primary].DesiredPath;
+			var failed = members.FirstOrDefault(i => plans[i].EarlyResult?.Type == FileActionType.Failed, -1);
 			string? shared = null;
 
-			if (desired is not null)
+			string Target(string candidate, int i) => i == primary
+				? candidate
+				: Path.ChangeExtension(candidate, Path.GetExtension(files[i]));
+
+			if (desired is not null && failed < 0)
 			{
 				CheckDirectory(desired);
-				// Reserve the first stem that works for every extension, even if
-				// only a sidecar collides at the proposed destination.
-				shared = UniqueNameGenerator.MakeUnique(desired, candidate => members.Any(i =>
-					Occupied(i == primary ? candidate : Path.ChangeExtension(candidate, Path.GetExtension(files[i])), files[i])));
+				shared = UniqueNameGenerator.MakeUnique(desired, candidate =>
+					members.Any(i => names.Occupied(Target(candidate, i), files[i])));
 			}
 
-			var pending = 0;
+			var pending = new List<int>();
 			foreach (var i in members)
 			{
 				var plan = plans[i];
@@ -137,48 +148,41 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 					continue;
 				}
 
-				string destination;
-				bool renamed;
-				if (shared is not null)
+				if (failed >= 0)
 				{
-					destination = i == primary ? shared : Path.ChangeExtension(shared, Path.GetExtension(plan.SourcePath));
-					renamed = !PathsEqual(shared, desired!);
-				}
-				else
-				{
-					// If the primary could not be dated, plan remaining files independently.
-					CheckDirectory(plan.DesiredPath!);
-					destination = UniqueNameGenerator.MakeUnique(plan.DesiredPath!, p => Occupied(p, plan.SourcePath));
-					renamed = !PathsEqual(destination, plan.DesiredPath!);
+					results[i] = Failed(i, $"Could not plan companion {files[failed]}");
+					continue;
 				}
 
-				if (PathsEqual(destination, plan.SourcePath))
+				if (shared is null || PathsEqual(Target(shared, i), plan.SourcePath))
 				{
 					results[i] = new FileAction(plan.SourcePath, null, FileActionType.Skipped, plan.Category);
 					continue;
 				}
 
-				plannedDestinations.Add(destination);
-				var type = renamed ? FileActionType.MovedRenamed : FileActionType.Moved;
+				var destination = Target(shared, i);
+				names.Reserve(destination);
+				var type = PathsEqual(shared, desired!) ? FileActionType.Moved : FileActionType.MovedRenamed;
 				results[i] = new FileAction(plan.SourcePath, destination, type, plan.Category);
-				pending++;
+				pending.Add(i);
 			}
 
-			if (options.BatchSize is { } budget && moves.Count > 0 && pending > 0 && moves.Count + pending > budget)
+			if (pending.Count > 0)
 			{
-				batchLimitReached = true;
-				break;
+				if (options.BatchSize is { } budget && moveCount > 0 && moveCount + pending.Count > budget)
+				{
+					batchLimitReached = true;
+					break;
+				}
+
+				moves.Add(pending);
+				moveCount += pending.Count;
 			}
 
 			accepted.AddRange(members);
-			foreach (var i in members)
-			{
-				if (results[i].DestinationPath is { } destination)
-				{
-					moves.Add((i, files[i], destination));
-				}
-			}
 		}
+
+		FileAction Failed(int i, string error) => new(files[i], null, FileActionType.Failed, plans[i].Category, error);
 
 		void CheckDirectory(string destination)
 		{
@@ -197,30 +201,17 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 		cancellationToken.ThrowIfCancellationRequested();
 		manifest?.Prepare();
 
-		// Phase 3 (parallel): perform the moves — every destination is already unique,
-		// so no two moves can target the same path.
+		// Parallelize across groups. Once started, finish or roll back the entire
+		// group before honoring cancellation or calling external progress handlers.
 		var movesProcessed = 0;
-
-		Parallel.ForEach(moves, parallelOptions, move =>
+		Parallel.ForEach(moves, parallelOptions, group =>
 		{
-			try
+			MoveGroup(group, results);
+			foreach (var i in group)
 			{
-				_fileSystem.CreateDirectory(Path.GetDirectoryName(move.DestinationPath)!);
-				_fileSystem.MoveFile(move.SourcePath, move.DestinationPath);
+				onProgress?.Invoke(new ProgressUpdate(
+					ProgressPhase.MovingFiles, Interlocked.Increment(ref movesProcessed), moveCount, files[i]));
 			}
-			catch (Exception ex)
-			{
-				results[move.Index] = new FileAction(
-					move.SourcePath, null, FileActionType.Failed, results[move.Index].Category, ex.Message);
-			}
-
-			if (results[move.Index].Type != FileActionType.Failed)
-			{
-				manifest?.Record(new ManifestEntry(Manifest.MoveAction, move.SourcePath, move.DestinationPath));
-			}
-
-			onProgress?.Invoke(new ProgressUpdate(
-				ProgressPhase.MovingFiles, Interlocked.Increment(ref movesProcessed), moves.Count, move.SourcePath));
 		});
 
 		return Outcome();
@@ -228,6 +219,57 @@ public sealed class OrganizeService(IFileSystem fileSystem, IMetadataReader meta
 		OrganizeResult Outcome() => new(
 			accepted.Count == results.Length ? results : accepted.Order().Select(i => results[i]).ToList(),
 			batchLimitReached, excludedCount);
+	}
+
+	private void MoveGroup(List<int> group, FileAction[] results)
+	{
+		for (var position = 0; position < group.Count; position++)
+		{
+			var move = results[group[position]];
+			try
+			{
+				_fileSystem.CreateDirectory(Path.GetDirectoryName(move.DestinationPath!)!);
+				_fileSystem.MoveFile(move.SourcePath, move.DestinationPath!);
+			}
+			catch (Exception ex)
+			{
+				for (var j = group.Count - 1; j >= 0; j--)
+				{
+					var i = group[j];
+					var member = results[i];
+					if (j < position)
+					{
+						try
+						{
+							_fileSystem.MoveFile(member.DestinationPath!, member.SourcePath);
+						}
+						catch (Exception rollbackError)
+						{
+							// Keep the original move in the manifest for manual recovery.
+							results[i] = member with
+							{
+								Type = FileActionType.Failed,
+								Error = $"Could not return file from {member.DestinationPath}. {rollbackError.Message}",
+							};
+							continue;
+						}
+
+						manifest?.Record(new ManifestEntry(Manifest.RollbackAction, member.DestinationPath!, member.SourcePath));
+					}
+
+					results[i] = member with
+					{
+						Type = FileActionType.Failed,
+						DestinationPath = null,
+						Error = j == position ? ex.Message : $"Companion move failed for {move.SourcePath}",
+					};
+				}
+
+				return;
+			}
+
+			manifest?.Record(new ManifestEntry(Manifest.MoveAction, move.SourcePath, move.DestinationPath));
+		}
 	}
 
 	/// <summary>

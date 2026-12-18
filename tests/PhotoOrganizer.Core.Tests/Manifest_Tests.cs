@@ -22,7 +22,30 @@ public class Manifest_Tests
 	[Fact]
 	public void Parse_RejectsTruncatedPath()
 	{
-		Should.Throw<FormatException>(() => Manifest.Parse("\"move\",\"C:\\a.jpg\",\"C:\\b.jpg"));
+		Should.Throw<FormatException>(() => Manifest.Parse("action,source,destination\n\"move\",\"C:\\a.jpg\",\"C:\\b.jpg"));
+	}
+
+	[Fact]
+	public void Parse_OnlyCancelsTheMatchingMoveWhenRollbacksInterleave()
+	{
+		var other = new ManifestEntry("move", @"C:\src\b.txt", @"C:\src\Other\b.txt");
+		var csv = Manifest.Serialize([
+			new("move", @"C:\src\a.jpg", @"C:\src\Photos\a.jpg"),
+			other,
+			new("rollback", @"C:\src\Photos\a.jpg", @"C:\src\a.jpg"),
+		]);
+
+		Manifest.Parse(csv).Single().ShouldBe(other);
+	}
+
+	[Theory]
+	[InlineData("not a manifest")]
+	[InlineData("action,source,destination\nrollback,a,b")]
+	[InlineData("action,source,destination\nmove,\"a\"extra,b")]
+	[InlineData("action,source,destination\nmove,a\"b\",c")]
+	public void Parse_RejectsMalformedRecords(string content)
+	{
+		Should.Throw<FormatException>(() => Manifest.Parse(content));
 	}
 
 	[Fact]

@@ -9,7 +9,10 @@ optional second pass that flags likely duplicate files.
 ## CLI
 
 ```
-photoorganizer <source-path> [--recurse] [--find-dupes] [--dry-run] [--remove-empty]
+photoorganizer <source-path> [-r|--recurse] [--find-dupes] [--dupe-folder] [--dry-run]
+               [--remove-empty] [--reprocess] [--batch-size N] [--threads N]
+               [--exclude PATTERN]... [--min-size BYTES] [--log PATH]
+photoorganizer undo <manifest-path> [--dry-run]
 ```
 
 | Argument / option | Meaning |
@@ -19,7 +22,11 @@ photoorganizer <source-path> [--recurse] [--find-dupes] [--dry-run] [--remove-em
 | `--find-dupes` | After organizing, run a second pass over the organized tree flagging likely duplicates. |
 | `--dry-run` | Print every planned move/rename; touch nothing. |
 | `--remove-empty` | After organizing, remove directories under the source that are left empty. |
-| `--batch-size N` | Pass 1 stops enumerating after N candidate files; seeing one file beyond the limit proves more remain and triggers an exit notice. Later passes still run. |
+| `--batch-size N` | Target N files, keeping companion groups intact. The first group may exceed the target. Already settled files consume no slots during reprocessing. Later passes still run. |
+| `--dupe-folder` | Requires `--find-dupes`. Move confirmed copies to the mirrored Duplicates tree. |
+| `--log PATH` | Create a new log. Dry runs ignore this option. |
+| `--exclude PATTERN`, `--min-size BYTES` | Filter organizing and duplicate detection by name or size. Cleanup respects excluded directories. |
+| `--threads N` | Limit parallel workers. |
 | `--reprocess` | Re-evaluate files already inside the output folders (ignored by default); files whose computed destination differs from their current path are moved, files already in place are skipped (checked before unique-naming, so a file is never collision-renamed against itself). Output trees are scanned recursively regardless of `--recurse`. |
 
 ## Pass 1 — Organize
@@ -45,11 +52,11 @@ photoorganizer <source-path> [--recurse] [--find-dupes] [--dry-run] [--remove-em
    `--min-size` drop files during enumeration, before batch counting.
 4. Move to `<source>\{Photos|Videos}\yyyy\MM\<filename>`.
    - `MM` is zero-padded numeric (`2023\07`).
-   - If the destination name exists, append `-2`, `-3`, … before the extension until unique.
+   - If a name or an unrelated media or sidecar base name is taken, append `-2`, `-3`, … before the extension until unique.
 
 ## Empty-directory cleanup (`--remove-empty`)
 
-After pass 1, every directory under the source — excluding the source root
+After pass 1, every eligible directory under the source — excluding the source root
 itself — that contains no files and no subdirectories is removed, deepest-first
 so emptied parents are also removed. Deletion uses the **non-recursive**
 directory delete API, which throws if the directory is not empty: a folder
@@ -60,7 +67,8 @@ would be empty once the planned moves had happened and lists them.
 
 ## Pass 2 — Duplicate flagging (`--find-dupes`)
 
-1. Scan all files under `<source>\Photos\` and `<source>\Videos\`.
+1. Scan standalone media under `<source>\Photos\` and `<source>\Videos\`.
+   Skip sidecars, companion groups and excluded files. Classify by extension.
 2. Group by content signature:
    - Photos: file size + pixel dimensions (from metadata).
    - Videos: file size + duration + dimensions (from metadata).
@@ -71,24 +79,28 @@ if they already sat at their planned destinations (reading size/metadata/dates
 from the still-in-place source files), so the preview matches what a real
 combined run would flag.
 
-2b. Signature matches are confirmed byte-identical by tiered xxHash128 hashing:
-   first 64 KB, then full content. Unhashable files are never grouped. With
+2b. Check the first 64 KB and full file with xxHash128, then compare bytes
+   against the keeper. Unhashable files are reported and skipped. With
    `--dupe-folder`, confirmed duplicates move to `<source>\Duplicates\<mirrored
    subpath>` instead of being renamed.
 
-3. In each group of 2+ files, the file with the earliest resolved date keeps its name;
-   every other member is renamed with `-dupe` before the extension
+3. In each group of 2+ files, the earliest file date (created or modified) wins, breaking ties by path.
+   Every other member is renamed with `-dupe` before the extension
    (`-dupe-2`, `-dupe-3`, … if that name is taken). Files already carrying a `-dupe`
    suffix are not re-flagged.
 
 ## Manifest and undo
 
-Every mutating run writes a CSV manifest (`action,source,destination`; actions
-move/dupe/rmdir, chronological order) to `<source>\.photoorganizer\`. The `undo`
-command replays a manifest in reverse via `UndoService`: files move back
-(skipped, never overwritten, when the original spot is occupied or the file is
-gone) and removed directories are recreated. The state folder, the `Duplicates`
-folder, and the active `--log` file are excluded from organizing.
+Before the first move or directory removal, create a unique CSV in
+`<source>\.photoorganizer\` with header `action,source,destination`.
+Flush each `move`, `dupe` or `rmdir` as it completes. Finish active companion
+groups on cooperative cancellation. If a group member fails, try to reverse
+completed moves and record each successful reversal as a `rollback` row.
+
+Undo validates the CSV and absolute paths, cancels moves paired with a
+rollback, then replays remaining actions in reverse. A blocked move also
+blocks dependent moves of the same file. Unrelated actions continue.
+The state folder, quarantine and active log are excluded from organizing.
 
 ## Safety guarantees (hard requirements)
 
@@ -98,12 +110,11 @@ folder, and the active `--log` file are excluded from organizing.
   destination name that does not exist; moves use non-overwriting APIs so a race
   still cannot clobber a file.
 - `--dry-run` performs zero filesystem mutations.
-- Failures on individual files (locked, permission denied, unreadable metadata,
-  unreadable size) are reported and skipped; the run continues. Inaccessible
-  directories are skipped during enumeration.
-- Reparse-point directories (junctions/symlinks) are never yielded or entered, so
-  enumeration cannot escape the source tree; reparse-point files (cloud
-  placeholders) are still processed.
+- Report failed moves and file size checks. Missing metadata falls back to
+  filenames and timestamps. Skip inaccessible directories during enumeration.
+- Skip linked directories during traversal and reject linked components in
+  direct scan and mutation paths. Cleanup counts directory links as contents.
+  Cloud placeholder files remain eligible.
 - Undo rejects manifest entries with relative paths.
 - All user-controlled strings in console output are markup-escaped; errors expose
   exception messages only. Accepted risk: manifest CSVs are data files — a
@@ -115,8 +126,8 @@ folder, and the active `--log` file are excluded from organizing.
   collision-free destination planning (deterministic, enumeration order), then
   parallel move execution. `--threads` bounds the parallelism (default:
   processor count).
-- Enumeration never descends into the `Photos`/`Videos`/`Other` output trees;
-  a safety-net check still skips any output-tree file that reaches planning.
+- The organizer skips the output trees unless `--reprocess` is requested.
+  Naming checks read the immediate target folder to avoid creating false pairs.
 - The duplicate pass groups by (category, file size) first and reads metadata
   only within groups of 2+; size-unique files are never opened.
 
@@ -135,22 +146,19 @@ Core components:
   `MediaMetadata` (taken date?, width?, height?, duration?).
 - `IFileSystem` / `PhysicalFileSystem` — thin abstraction (enumerate, exists,
   move-no-overwrite, timestamps) so logic is unit-testable.
-- `DateResolver` — metadata date, else min(created, modified).
-- `DestinationPlanner` — computes target path + unique-name suffixing.
+- `DateResolver` checks metadata, the filename and finally the earlier file date.
+- `DestinationNames` and `UniqueNameGenerator` reserve paths and shared suffixes.
 - `OrganizeService` — pass 1 orchestration; returns per-file results.
 - `DuplicateFinder` — pass 2 signature grouping + rename planning.
 
-CLI renders progress (Spectre `Progress`) and a final summary table: moved per
-category, collision renames, dupes flagged, skipped/untouched, errors.
+The CLI uses `ProgressLogger` for timestamped updates and renders a summary table.
 
 ## Testing
 
-Unit tests (no real disk except temp-dir integration tests where cheap) for:
-classification, date resolution + fallback ordering, unique-name suffixing,
-organize orchestration (moves, skips, errors), dupe grouping and keep-oldest
-selection, dry-run performing no mutations.
+Core tests cover classification, dates, grouping, collisions, failures and
+undo. Windows integration tests exercise the CLI against temporary libraries,
+including cancellation, locked files, junctions and dry-run parity.
 
 ## Out of scope
 
-Copy mode, separate output root, month-name folders, hash-based (content) duplicate
-detection, undo. All noted as possible future work.
+Copy mode, a separate output root and month-name folders.

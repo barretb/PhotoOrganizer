@@ -26,12 +26,23 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 		int? maxDegreeOfParallelism,
 		string? duplicatesRoot,
 		Action<ProgressUpdate>? onProgress,
-		CancellationToken cancellationToken)
+		CancellationToken cancellationToken,
+		IReadOnlyList<string>? removedDirectories = null)
 	{
 		var moves = plannedMoves.Where(m => m.DestinationPath is not null
 			&& m.Type is FileActionType.Moved or FileActionType.MovedRenamed).ToList();
 		var departing = moves.Select(m => m.SourcePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-		var plannedPaths = moves.Select(m => m.DestinationPath!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+		if (dryRun && removedDirectories is not null)
+		{
+			departing.UnionWith(removedDirectories);
+		}
+
+		var names = new DestinationNames(_fileSystem, departing);
+		foreach (var move in moves)
+		{
+			names.Reserve(move.DestinationPath!);
+		}
+
 		var entries = CollectEntries(organizedRoot, moves, departing, onProgress, cancellationToken);
 
 		var collidingEntries = entries
@@ -65,7 +76,6 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 			});
 
 		var results = new List<FileAction>();
-		var plannedDestinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
 		var groups = collidingEntries
 			.Select((entry, index) => (Entry: entry, Signature: signatures[index]))
@@ -121,9 +131,7 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 							: BuildDuplicatesFolderPath(entry.Path, organizedRoot, duplicatesRoot);
 
 						_fileSystem.EnsureSafeDirectory(Path.GetDirectoryName(desired)!);
-						destination = UniqueNameGenerator.MakeUnique(desired,
-							p => plannedDestinations.Contains(p) || plannedPaths.Contains(p)
-								|| (!departing.Contains(p) && (_fileSystem.FileExists(p) || _fileSystem.DirectoryExists(p))));
+						destination = UniqueNameGenerator.MakeUnique(desired, p => names.Occupied(p));
 					}
 					catch (Exception ex) when (ex is not OperationCanceledException)
 					{
@@ -152,7 +160,7 @@ public sealed partial class DuplicateFinder(IFileSystem fileSystem, IMetadataRea
 						manifest?.Record(new ManifestEntry(Manifest.DupeAction, entry.Path, destination));
 					}
 
-					plannedDestinations.Add(destination);
+					names.Reserve(destination);
 					results.Add(new FileAction(entry.Path, destination, FileActionType.MovedRenamed, entry.Category));
 				}
 			}

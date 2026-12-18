@@ -40,9 +40,9 @@ public static partial class FilenameDateParser
 		return null;
 	}
 
-	[GeneratedRegex(@"(?<!\d)(19\d{2}|20\d{2})([-_.]?)(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])(?!\d)")]
+	[GeneratedRegex(@"(?<!\d)(19[0-9]{2}|20[0-9]{2})([-_.]?)(0[1-9]|1[0-2])\2(0[1-9]|[12][0-9]|3[01])(?!\d)")]
 	private static partial Regex DatePattern();
 
-	[GeneratedRegex(@"^[-_. T]?([01]\d|2[0-3])[-_.]?([0-5]\d)[-_.]?([0-5]\d)(?:\d{3})?(?!\d)")]
+	[GeneratedRegex(@"^[-_. T]?([01][0-9]|2[0-3])[-_.]?([0-5][0-9])[-_.]?([0-5][0-9])(?:[0-9]{3})?(?!\d)")]
 	private static partial Regex TimePattern();
 }
